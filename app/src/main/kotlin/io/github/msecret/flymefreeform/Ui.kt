@@ -17,6 +17,8 @@ import android.graphics.PixelFormat
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.BlendMode
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -201,10 +203,12 @@ object Ui {
             stateLayer = 0x1F1A1A1A,
             accentSoft = 0x1F1D9E75,
             textWeak = 0xFFB0B0B0.toInt(),
-            // ★ 底色必须是**白**的（用户对比 1.2.4：「底栏颜色才对，现在感觉灰灰的」）。
-            // 「白卡上看不见」不靠把底色调灰来解决，靠 [glassEdge] 那道 1px 细线 + 朝下的投影。
-            glassFill = 0xA6FFFFFF.toInt(),
-            glassHighlight = 0x59FFFFFF,
+            // ★ **实心**（用户 2026-12-12：「不要保留底部的颜色，做成实心的」）。
+            // 玻璃要靠抓帧模拟模糊，而抓帧必须遍历整个列表、只能节流，两次抓帧之间的空档
+            // 会留下内容残影；Android 的 View 层又没有 backdrop blur 可用。索性做实心：
+            // 没有残影、没有色阶，边界靠 1px 细线 + 朝下投影。
+            glassFill = 0xFFFFFFFF.toInt(),
+            glassHighlight = 0,
             glassEdge = 0x33000000,
             cardFill = 0xF7FFFFFF.toInt(),
             cardGloss = 0x59FFFFFF,
@@ -241,11 +245,14 @@ object Ui {
             stateLayer = 0x1FFFFFFF,
             accentSoft = 0x334FD8AC,
             textWeak = 0xFF6E7473.toInt(),
-            glassFill = 0xD91A1E1D.toInt(),
-            glassHighlight = 0x14FFFFFF,
+            glassFill = 0xFF1A1E1D.toInt(),
+            glassHighlight = 0,
             glassEdge = 0x2EFFFFFF,
             cardFill = 0xE61A1E1D.toInt(),
-            cardGloss = 0x14FFFFFF,
+            // ★ 深色**不画**卡片顶部渐变：8bit 在暗部每一级色差都看得见，18 级铺在
+            // 0.55 卡高上就是一条条横纹（用户：「卡片的黑色色阶还是很明显」）。
+            // 深色卡片靠「比页面亮一档」区分就够，反光只在浅色下有存在感。
+            cardGloss = 0,
             aurora = 0x2E4FD8AC,
         )
 
@@ -1886,6 +1893,23 @@ class TabStrip(
 }
 
 /**
+ * 全局共用的一张抖动噪点：128×128、以 128 灰为中心的 ±12 随机灰度。
+ *
+ * 配合 `BlendMode.OVERLAY` 使用时平均色不变，只在相邻像素间抖两级——这是硬件加速下
+ * 唯一能把渐变台阶打散的可靠办法（`Paint.DITHER_FLAG` 在 GPU 路径被忽略）。
+ */
+private val NOISE_TILE: Bitmap by lazy {
+    val n = 128
+    val px = IntArray(n * n)
+    val rnd = java.util.Random(0x5EED)
+    for (i in px.indices) {
+        val v = 116 + rnd.nextInt(25)
+        px[i] = (0xFF shl 24) or (v shl 16) or (v shl 8) or v
+    }
+    Bitmap.createBitmap(px, n, n, Bitmap.Config.ARGB_8888)
+}
+
+/**
  * 页面底色 + 两团极淡的主色光晕。
  *
  * 纯色底 = 一股死色块，这是「不通透」的总根源。ColorOS 17 的页面是有光的：左上角一片淡彩、
@@ -1897,19 +1921,40 @@ private class AuroraDrawable(
     private val base: Int,
     private val tint: Int,
 ) : Drawable() {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private var shaders: Array<Shader>? = null
     private var builtW = -1
     private var builtH = -1
+    private val area = RectF()
+
+    /**
+     * 抖动噪点：把 8bit 渐变的台阶打散。
+     *
+     * 深色下同一个 8bit 步进对应的**相对亮度变化是浅色的十倍**（sRGB 在暗部斜率陡），
+     * 大半径光晕因此显出一圈圈同心环。硬件加速下 `DITHER_FLAG` 不生效（Skia GPU 路径
+     * 忽略它），只能真铺一层噪声：128±12 的灰 + OVERLAY ⇒ 平均色不变，只在相邻像素
+     * 间抖动两级，正好盖住一级台阶。
+     */
+    private val noisePaint =
+        Paint().apply {
+            shader = BitmapShader(NOISE_TILE, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+            blendMode = BlendMode.OVERLAY
+        }
 
     override fun draw(canvas: Canvas) {
         canvas.drawColor(base)
         val b = bounds
-        if (b.isEmpty || Color.alpha(tint) == 0) return
-        val built = shaders(b.width(), b.height()) ?: return
-        for (shader in built) {
-            paint.shader = shader
-            canvas.drawRect(RectF(b), paint)
+        if (b.isEmpty) return
+        area.set(b)
+        if (Color.alpha(tint) != 0) {
+            val built = shaders(b.width(), b.height())
+            if (built != null) {
+                for (shader in built) {
+                    paint.shader = shader
+                    canvas.drawRect(area, paint)
+                }
+                canvas.drawRect(area, noisePaint)
+            }
         }
     }
 
@@ -2058,6 +2103,14 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val fillPaint = Paint().apply { color = Ui.COLOR_GLASS_FILL }
 
+    /**
+     * 底色完全不透明 ⇒ **实心浮岛**：抓帧、反光、冻结遮罩全都没有意义。
+     *
+     * 用户 2026-12-12：「不要保留底部的颜色，做成实心的」——抓帧模拟的模糊永远有节流空档，
+     * 静止时也可能留着上一帧的内容残影，不如干脆做实心。
+     */
+    private val opaque = Color.alpha(Ui.COLOR_GLASS_FILL) == 255
+
     /** 边缘那道 1px 细线（见 [Palette.glassEdge]）：玻璃和白卡同色时全靠它给出边界。 */
     private val edgePaint =
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -2088,6 +2141,9 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
     private var glossHeight = -1
     private var lastCaptureAt = 0L
     private val clipPath = Path()
+
+    /** 节流时被延后的那一次补抓（见 [refresh]）。 */
+    private val deferred = Runnable { refresh(force = true) }
 
     /** 上一帧看到的内容滚动量与内容高度：任一变了就重抓，静止时每帧只是读两个 int。 */
     private var lastScrollY = Int.MIN_VALUE
@@ -2129,7 +2185,7 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
 
     /** 跟着宿主 attach / detach 开关：页面不在窗口上时不能无限 postFrameCallback。 */
     fun start() {
-        if (ticking) return
+        if (ticking || opaque) return
         ticking = true
         lastScrollY = Int.MIN_VALUE
         lastContentHeight = -1
@@ -2139,6 +2195,7 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
     fun stop() {
         ticking = false
         Choreographer.getInstance().removeFrameCallback(ticker)
+        host?.removeCallbacks(deferred)
     }
 
     fun bind(
@@ -2152,8 +2209,9 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
         refresh(force = true)
     }
 
-    /** 重抓一次；距上次不足 [GLASS_INTERVAL_MS] 的调用直接丢掉（滚动时每帧都会来）。 */
+    /** 重抓一次；距上次不足 [GLASS_INTERVAL_MS] 的调用**延后**补一次（滚动时每帧都会来）。 */
     fun refresh(force: Boolean = false) {
+        if (opaque) return
         if (frozen && !force) return
         val sv = source ?: return
         val anchor = host ?: return
@@ -2162,8 +2220,16 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
         val ah = anchor.height
         if (aw <= 0 || ah <= 0 || sv.width == 0) return
         val now = SystemClock.uptimeMillis()
-        if (!force && now - lastCaptureAt < GLASS_INTERVAL_MS) return
+        if (!force && now - lastCaptureAt < GLASS_INTERVAL_MS) {
+            // ★ 节流只许「延后」，不许「丢弃」：滚动停下那一拍若正好落在窗口内，被丢掉就再也
+            // 没有下一次 —— 玻璃永远定格在滚动中途，底栏里留着一截早就滚走的文字
+            // （用户：「滑动时这一段还在底栏背景里」）。
+            anchor.removeCallbacks(deferred)
+            anchor.postDelayed(deferred, GLASS_INTERVAL_MS)
+            return
+        }
         lastCaptureAt = now
+        anchor.removeCallbacks(deferred)
 
         val w = (aw * GLASS_SCALE).toInt().coerceAtLeast(1)
         val h = (ah * GLASS_SCALE).toInt().coerceAtLeast(1)
@@ -2211,6 +2277,15 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
         clipPath.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
         val save = canvas.save()
         canvas.clipPath(clipPath)
+        if (opaque) {
+            // 实心：一块纯色 + 细线，没有任何抓帧/反光要叠。
+            canvas.drawRect(rect, fillPaint)
+            val inset = edgePaint.strokeWidth / 2f
+            edgeRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+            canvas.drawRoundRect(edgeRect, radiusPx - inset, radiusPx - inset, edgePaint)
+            canvas.restoreToCount(save)
+            return
+        }
         // 冻结期间不画抓帧：那张画面是拖动开始那一刻的，底下内容正在被挪走，会错位成两层字。
         if (bmp != null && !frozen) {
             canvas.drawBitmap(bmp, null, rect, bitmapPaint)
