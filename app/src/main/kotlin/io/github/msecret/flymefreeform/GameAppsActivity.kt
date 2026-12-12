@@ -233,6 +233,8 @@ class GameAppsActivity : Activity() {
                 added -> "还没有已添加的应用。"
                 else -> "所有应用都算游戏了。"
             }
+        // 换栏 / 搜索 / 开关都会换掉列表内容，但滚动量多半还是 0 —— 底栏玻璃得主动重抓一次。
+        page.refreshGlass()
     }
 
     private fun gameOf(app: GameApp, added: Set<String>, excluded: Set<String>): Boolean =

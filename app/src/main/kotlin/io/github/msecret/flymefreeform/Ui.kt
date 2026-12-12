@@ -161,6 +161,13 @@ object Ui {
         val glassFill: Int,
         /** 玻璃顶缘的一层反光渐变（上亮下透）。 */
         val glassHighlight: Int,
+        /**
+         * 浮岛边缘那道**1px 细线**。
+         *
+         * 浮岛没有这道线时，白卡上只能靠底色差和投影去「猜」边界，用户的原话是「看不清」。
+         * 1px 是**线**，不是那圈 2dp 的 ambient 阴影（那才是「若隐若现的黑带」），别混为一谈。
+         */
+        val glassEdge: Int,
         /** 卡片填充：**半透明白**，透出底下的页面光晕才叫「通透」；纯白是不透明的贴纸。 */
         val cardFill: Int,
         /** 卡片顶缘高光（上亮下透，同浮岛那层反光）。 */
@@ -194,8 +201,12 @@ object Ui {
             stateLayer = 0x1F1A1A1A,
             accentSoft = 0x1F1D9E75,
             textWeak = 0xFFB0B0B0.toInt(),
-            glassFill = 0xB8FFFFFF.toInt(),
-            glassHighlight = 0x59FFFFFF,
+            // ★ 不能是纯白：卡片本身就是白的，65% 纯白盖上去两者都是 255，浮岛在长列表上直接
+            // 消失（用户：「切到已添加才有背景，在未添加没有」——已添加是空页，露着浅底才看得见）。
+            // 掺一点冷灰，白卡上的浮岛才是一块**比卡略沉**的玻璃。
+            glassFill = 0xC2E1E5EC.toInt(),
+            glassHighlight = 0x40FFFFFF,
+            glassEdge = 0x33000000,
             cardFill = 0xF7FFFFFF.toInt(),
             cardGloss = 0x59FFFFFF,
             aurora = 0x1F1D9E75,
@@ -231,8 +242,10 @@ object Ui {
             stateLayer = 0x1FFFFFFF,
             accentSoft = 0x334FD8AC,
             textWeak = 0xFF6E7473.toInt(),
-            glassFill = 0xD91A1E1D.toInt(),
+            // 深色同理：85% 的卡片色压在卡片上等于同色，浮岛会融进列表。
+            glassFill = 0xD92C3231.toInt(),
             glassHighlight = 0x14FFFFFF,
+            glassEdge = 0x2EFFFFFF,
             cardFill = 0xE61A1E1D.toInt(),
             cardGloss = 0x14FFFFFF,
             aurora = 0x2E4FD8AC,
@@ -373,6 +386,9 @@ object Ui {
 
     /** 玻璃顶缘反光渐变。 */
     internal val COLOR_GLASS_HIGHLIGHT: Int get() = theme.glassHighlight
+
+    /** 浮岛边缘那道 1px 细线（不是阴影，别拿去当描边铺在卡片上）。 */
+    internal val COLOR_GLASS_EDGE: Int get() = theme.glassEdge
 
     /** 卡片填充（半透明白 / 深色近不透明亮一档），见 [Palette.cardFill]。 */
     internal val COLOR_CARD_FILL: Int get() = theme.cardFill
@@ -1442,8 +1458,12 @@ class TabStrip(
                     }
                 }
             clipToOutline = true
-            // 浮岛靠阴影浮起来：压在小弯的投影上才有厚度。
+            // ★ 只投**下方**的投影：`outlineAmbientShadowColor` 关掉。
+            // ambient 那层是四周均匀的一圈淡黑（卡片上那圈「若隐若现的黑带」就是它），
+            // 而浮岛在白卡上又必须靠影子才有边界——留 spot、砍 ambient，两者兼顾。
             elevation = dp(ISLAND_SHADOW_DP).toFloat()
+            outlineAmbientShadowColor = android.graphics.Color.TRANSPARENT
+            outlineSpotShadowColor = 0x2E000000
         }
 
     /** 当前高亮项；`-1` = 还没选过。 */
@@ -1533,13 +1553,16 @@ class TabStrip(
         select(0)
     }
 
-    /** 把玻璃的数据源（页面里的滚动区）接上。 */
-    fun bindGlassSource(view: View) {
-        glass.bind(view)
+    /** 把玻璃的数据源（页面里的滚动区）接上；[page] 是带背景光晕的页面根，抓帧时一起画。 */
+    fun bindGlassSource(
+        view: View,
+        page: View? = null,
+    ) {
+        glass.bind(view, page)
     }
 
-    /** 滚动 / 切页 / 尺寸变化后重抓一次玻璃后面的内容（内部节流）。 */
-    fun refreshGlass() = glass.refresh()
+    /** 滚动 / 切页 / 尺寸变化后重抓一次玻璃后面的内容（内部节流，[force] 跳过节流）。 */
+    fun refreshGlass(force: Boolean = false) = glass.refresh(force)
 
     /** 横滑切页期间冻结抓帧：不画那张正在被挪走的旧帧（见 `GlassDrawable.frozen`）。 */
     fun freezeGlass(frozen: Boolean) {
@@ -2025,9 +2048,26 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
     var host: View? = null
 
     private var source: View? = null
+
+    /**
+     * 真正拿去画的视图（页面根），通常比 [source] 多一层背景光晕。
+     *
+     * 滚动区自己的背景是透明的，只画它就得先垫一块纯色 —— 页面那层淡彩光晕全丢，
+     * 玻璃在白卡上糊出来就是一块死白的板。改成画页面根：背景 + 内容一起进去。
+     */
+    private var backdrop: View? = null
     private var bitmap: Bitmap? = null
     private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private val fillPaint = Paint().apply { color = Ui.COLOR_GLASS_FILL }
+
+    /** 边缘那道 1px 细线（见 [Palette.glassEdge]）：玻璃和白卡同色时全靠它给出边界。 */
+    private val edgePaint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+            color = Ui.COLOR_GLASS_EDGE
+        }
+    private val edgeRect = RectF()
 
     /**
      * 冻结期间用的底色：**更实**（88% vs 平时 72%）。
@@ -2051,8 +2091,9 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
     private var lastCaptureAt = 0L
     private val clipPath = Path()
 
-    /** 上一帧看到的内容滚动量：只在它变化时重抓，静止时每帧只是读一个 int。 */
+    /** 上一帧看到的内容滚动量与内容高度：任一变了就重抓，静止时每帧只是读两个 int。 */
     private var lastScrollY = Int.MIN_VALUE
+    private var lastContentHeight = -1
     private var ticking = false
 
     /**
@@ -2072,9 +2113,17 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
                     return
                 }
                 val y = if (sv is ScrollView) sv.scrollY else 0
-                if (y != lastScrollY) {
-                    lastScrollY = y
-                    if (!frozen) refresh()
+                // ★ 只盯滚动量是不够的：游戏应用页切栏只换可见性、搜索只换行，滚动量一直是 0，
+                // 玻璃就会停在第一次抓的那一帧（用户：「悬浮栏的背景还是旧的」）。内容高度变了
+                // 说明列表换了，同样要重抓。
+                val h = (sv as? ViewGroup)?.getChildAt(0)?.height ?: 0
+                if (y != lastScrollY || h != lastContentHeight) {
+                    // 冻结期间不记账，解冻后还能再触发一次。
+                    if (!frozen) {
+                        lastScrollY = y
+                        lastContentHeight = h
+                        refresh()
+                    }
                 }
                 if (ticking) Choreographer.getInstance().postFrameCallback(this)
             }
@@ -2085,6 +2134,7 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
         if (ticking) return
         ticking = true
         lastScrollY = Int.MIN_VALUE
+        lastContentHeight = -1
         Choreographer.getInstance().postFrameCallback(ticker)
     }
 
@@ -2093,8 +2143,14 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
         Choreographer.getInstance().removeFrameCallback(ticker)
     }
 
-    fun bind(view: View?) {
+    fun bind(
+        view: View?,
+        page: View? = null,
+    ) {
         source = view
+        backdrop = page
+        lastScrollY = Int.MIN_VALUE
+        lastContentHeight = -1
         refresh(force = true)
     }
 
@@ -2123,10 +2179,27 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
         // 先铺不透明的页面底色：留透明的话，放大后边缘会把下面**清晰**的内容漏出来。
         canvas.drawColor(Ui.COLOR_SURFACE)
         val me = IntArray(2).also { anchor.getLocationInWindow(it) }
+        // ★ 页面那层淡彩光晕：只画它的 background **Drawable**。
+        // 绝不能 `backdrop.draw(canvas)` 画整棵 View 树 —— 那会顺带把轨道页的绘制标志吃掉，
+        // 之后 translationX 变化不再重绘（用户报的「两个页面滑不动、背景也没了」）。
+        backdrop?.let { page ->
+            val bg = page.background
+            if (bg != null) {
+                val pos = IntArray(2).also { page.getLocationInWindow(it) }
+                val save = canvas.save()
+                canvas.translate((pos[0] - me[0]) * GLASS_SCALE, (pos[1] - me[1]) * GLASS_SCALE)
+                canvas.scale(GLASS_SCALE, GLASS_SCALE)
+                bg.setBounds(0, 0, page.width, page.height)
+                bg.draw(canvas)
+                canvas.restoreToCount(save)
+            }
+        }
         val from = IntArray(2).also { sv.getLocationInWindow(it) }
+        val save2 = canvas.save()
         canvas.translate((from[0] - me[0]) * GLASS_SCALE, (from[1] - me[1]) * GLASS_SCALE)
         canvas.scale(GLASS_SCALE, GLASS_SCALE)
         sv.draw(canvas)
+        canvas.restoreToCount(save2)
         invalidateSelf()
     }
 
@@ -2162,6 +2235,10 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
                 glossHeight = area.height()
             }
         canvas.drawRect(rect, gloss)
+        // 细线画在**内侧半像素**：压在边界上才不会一半被裁掉（clipPath 已经裁过圆角）。
+        val inset = edgePaint.strokeWidth / 2f
+        edgeRect.set(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
+        canvas.drawRoundRect(edgeRect, radiusPx - inset, radiusPx - inset, edgePaint)
         canvas.restoreToCount(save)
     }
 
@@ -2178,7 +2255,7 @@ private class GlassDrawable(context: Context, private val radiusPx: Float) : Dra
 
     private companion object {
         /** 抓帧分辨率系数：约 1/6。够糊，也够便宜。 */
-        const val GLASS_SCALE = 0.18f
+        const val GLASS_SCALE = 0.30f
 
         /** 两次抓帧的最小间隔（ms）：约 30fps，滚动时不会因为软件绘制掉帧。 */
         const val GLASS_INTERVAL_MS = 48L
@@ -2302,13 +2379,22 @@ class TabbedPage(
             val slide =
                 SwipeAwareScrollView(
                     context = context,
+                    // 共页模式没有轨道可拖，退回老语义：横滑走满一截就切栏（点按钮的等价动作）。
+                    thresholdPx = if (sharedPage) Ui.dp(context, 56) else 0,
                     ignoreTouchIn = { if (sharedPage || index == currentIndex) swipeIgnore else null },
+                    canSwipe = { direction -> currentIndex + direction in 0 until tabCount },
                     track =
-                        object : SwipeTrack {
-                            override fun onDrag(dx: Float) = dragTrack(dx)
-                            override fun onRelease(dx: Float, velocityX: Float) =
-                                releaseTrack(velocityX)
+                        if (sharedPage) {
+                            null
+                        } else {
+                            object : SwipeTrack {
+                                override fun onDrag(dx: Float) = dragTrack(dx)
+
+                                override fun onRelease(dx: Float, velocityX: Float) =
+                                    releaseTrack(velocityX)
+                            }
                         },
+                    onSwipe = { direction -> if (sharedPage) commit(currentIndex + direction) },
                 ).apply {
                     // 底色由外层（本页的 Aurora）铺，这里留透明：再刷一层会盖掉光晕。
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -2348,6 +2434,9 @@ class TabbedPage(
 
     /** 改一格底栏的文字（例如带数字的「未添加 93」）。 */
     fun setTabTitle(index: Int, title: String) = tabStrip.setTitle(index, title)
+
+    /** 当前格的内容换过（切栏 / 搜索 / 异步填充）后，重抓底栏玻璃后面的画面。 */
+    fun refreshGlass() = tabStrip.refreshGlass()
 
     /** 当前格的内容回到顶部。 */
     fun scrollToTop() {
@@ -2535,8 +2624,12 @@ class TabbedPage(
      * 三格各有自己的 [ScrollView]，抓错源就会「底栏里透出别的页面的内容」。
      */
     private fun rebindGlass() {
-        slides.getOrNull(currentIndex)?.let { tabStrip.bindGlassSource(it) }
-        tabStrip.post { tabStrip.refreshGlass() }
+        // 共页模式（游戏应用）只建了一格，而 currentIndex 可能已经是 1：退回第一格，别断源。
+        val slide = slides.getOrNull(currentIndex) ?: slides.firstOrNull()
+        slide?.let { tabStrip.bindGlassSource(it, this) }
+        // 共页模式切栏只换可见性、不滚动，而这一拍新内容还没排好版；
+        // 等布局走完再强制抓一次，否则玻璃里透出的还是上一栏。
+        post { tabStrip.refreshGlass(force = true) }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
