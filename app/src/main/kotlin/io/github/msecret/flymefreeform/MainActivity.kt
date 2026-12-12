@@ -95,6 +95,9 @@ class MainActivity : Activity() {
      */
     private lateinit var permissionHintBox: LinearLayout
 
+    /** 上一次拼这块提示时的「缺项组合」：没变就不重建（见 [renderPermissionHints]）。 */
+    private var hintKey: String? = null
+
     /**
      * 「设置」tab → 「关于」下面的两条菜单（2026-10-08：关于整块搬进了二级页 [AboutActivity]）。
      *
@@ -639,12 +642,13 @@ class MainActivity : Activity() {
     private fun updateIconSourceLabel() {
         val texts = iconSourceButton.tag as? Ui.RowTexts ?: return
         val pack = store.iconPackPackage
-        texts.title.text =
+        val want =
             when {
                 pack.isNotBlank() -> "图标：${iconPackLabel(pack)}"
                 store.useSystemIconSet -> "图标：跟随系统图标集"
                 else -> "图标：默认"
             }
+        setTextIfChanged(texts.title, want)
     }
 
     /**
@@ -844,12 +848,23 @@ class MainActivity : Activity() {
         val texts = aboutUpdateRow.tag as? Ui.RowTexts ?: return
         val latest = UpdateCenter.state.latestVersion
         if (latest == null) {
-            texts.detail?.text = aboutUpdateDetail()
+            setTextIfChanged(texts.detail, aboutUpdateDetail())
             texts.detail?.setTextColor(Ui.COLOR_ON_SURFACE_VARIANT)
         } else {
-            texts.detail?.text = "发现新版本 $latest · 点进来看"
+            setTextIfChanged(texts.detail, "发现新版本 $latest · 点进来看")
             texts.detail?.setTextColor(Ui.COLOR_PRIMARY)
         }
+    }
+
+    /**
+     * 文案没变就不写。
+     *
+     * `TextView.setText` 即使内容一模一样也会重建 layout 并 `requestLayout()`；而 [refreshStatus]
+     * 每次切页都会跑一遍，六七处一起重排，正好落在吸附动画收尾那一帧上——用户看到的就是
+     * 「切页时闪一下」。
+     */
+    private fun setTextIfChanged(view: TextView?, text: String) {
+        if (view != null && view.text?.toString() != text) view.text = text
     }
 
     /**
@@ -1209,10 +1224,14 @@ class MainActivity : Activity() {
         grantedText: String,
         actionText: String,
     ) {
-        row.statusText.text = grantedText
-        row.statusText.visibility = if (granted) View.VISIBLE else View.GONE
-        row.actionButton.text = actionText
-        row.actionButton.visibility = if (granted) View.GONE else View.VISIBLE
+        // ★ 值没变就别碰：`setText` 即使内容相同也会重建 layout 并 requestLayout，
+        // 而本方法每次切页都会跑一遍 —— 三行一起重排，正好卡在吸附动画收尾那一帧上。
+        if (row.statusText.text?.toString() != grantedText) row.statusText.text = grantedText
+        val statusVis = if (granted) View.VISIBLE else View.GONE
+        if (row.statusText.visibility != statusVis) row.statusText.visibility = statusVis
+        if (row.actionButton.text?.toString() != actionText) row.actionButton.text = actionText
+        val actionVis = if (granted) View.GONE else View.VISIBLE
+        if (row.actionButton.visibility != actionVis) row.actionButton.visibility = actionVis
     }
 
     // ---- 状态刷新 ----
@@ -1241,13 +1260,15 @@ class MainActivity : Activity() {
 
         renderPermissionHints(overlayGranted, a11yConnected, a11yEnabled, shizukuGranted)
 
-        serviceButton.text = if (OverlayGestureService.isRunning) "停止主动呼出" else "启动主动呼出"
+        setTextIfChanged(serviceButton, if (OverlayGestureService.isRunning) "停止主动呼出" else "启动主动呼出")
         // 悬浮窗权限是「主动呼出」的**唯一硬前提**：触摸条和轮盘面板都是悬浮窗，没有它什么都铺不出来。
         // 没授权就**置灰、点不动**（用户要求），而不是点下去才弹一句提示。
         // 已经跑起来时永远允许点（那是「停止」），哪怕权限中途被撤。
         Ui.setButtonEnabled(serviceButton, OverlayGestureService.isRunning || overlayGranted)
-        (appManageButton.tag as? Ui.RowTexts)?.detail?.text =
-            "轮盘 ${store.pinnedAll.size} 个 · ${store.pinPageCount} 页"
+        setTextIfChanged(
+            (appManageButton.tag as? Ui.RowTexts)?.detail,
+            "轮盘 ${store.pinnedAll.size} 个 · ${store.pinPageCount} 页",
+        )
         // 图标来源可能在别处（以后加别的入口）被改，回页面时对一次。
         updateIconSourceLabel()
         // 「更新与下载」入口的副标题要跟着「有没有新版本」变（自动检查在 [UpdateCenter] 里跑）。
@@ -1267,8 +1288,13 @@ class MainActivity : Activity() {
         a11yEnabled: Boolean,
         shizukuGranted: Boolean,
     ) {
-        permissionHintBox.removeAllViews()
         val running = OverlayGestureService.isRunning
+        // ★ 同一种缺项状态不重建：这一段是 `removeAllViews` + 重新拼装，切页时每次重来一遍
+        // 都会留一帧空白（用户看到的就是「一切页闪一下」）。
+        val key = "$overlayGranted/$a11yConnected/$a11yEnabled/$shizukuGranted/$running"
+        if (key == hintKey) return
+        hintKey = key
+        permissionHintBox.removeAllViews()
         if (!overlayGranted) {
             permissionHintBox.addView(
                 Ui.hint(
