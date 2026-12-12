@@ -60,8 +60,12 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.FlymeFreeformNoRoot">
 
+        <!-- ★ `configChanges="uiMode"`：切深浅色时**不销毁重建**，改由 onConfigurationChanged
+             在同一窗口里换视图树并淡出旧画面。销毁重建会「窗口先没、新窗口后到」，中间那几帧
+             谁也盖不住，怎么调都是一闪。 -->
         <activity
             android:name=".MainActivity"
+            android:configChanges="uiMode"
             android:enableOnBackInvokedCallback="true"
             android:exported="true">
             <intent-filter>

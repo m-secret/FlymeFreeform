@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.StatusBarManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.res.Configuration
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
@@ -118,6 +119,14 @@ class MainActivity : Activity() {
     private lateinit var appearanceBox: LinearLayout
 
     /**
+     * 上一次**真正画到界面上**的配色是不是深色。
+     *
+     * 用来判断「那次配置变更到底有没有落到界面上」：`setApplicationNightMode` 之后个别 ROM
+     * 不发配置变更，界面还停在旧配色，这个值与目标不符就该补一次重建（见 [applyThemeMode]）。
+     */
+    private var paintedDark = false
+
+    /**
      * [UpdateCenter] 状态一变就把「更新与下载」入口行的副标题重写一遍。
      *
      * 这条链路正是「自动检测更新」存在的意义：不订阅的话，自动查到新版本也没人告诉用户，
@@ -215,6 +224,7 @@ class MainActivity : Activity() {
         //   View 建好之后颜色就烘进去了，再改不会回头刷（见 [Ui.attach]）。
         Ui.attach(this)
         AppContext.attach(this)
+        paintedDark = Ui.isDark
         store = SettingsStore(this)
         // 重建（改外观 / 旋屏 / 系统切深浅色）后回到原来那一格，别把人踢回首页。
         initialTab = savedInstanceState?.getInt(STATE_TAB, TAB_CALL) ?: TAB_CALL
@@ -248,6 +258,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 停在本页期间系统切了深浅色：配置变更可能只在回到前台时才送达，也可能被后台服务
+        // 抢先消化掉（见 [onConfigurationChanged] 的说明）。这里补一刀：本页画出来的配色
+        // 与当前 palette 不一致就重画，别让人非得退出重进。
+        Ui.attach(this)
+        if (!isFinishing && !isDestroyed && paintedDark != Ui.isDark) repaintForTheme()
         refreshStatus()
         // 用户可能刚从系统设置里开关了无障碍服务，这里同步一次遮罩状态。
         FreeformAccessibilityService.refreshIfRunning()
@@ -806,33 +821,76 @@ class MainActivity : Activity() {
      *
      * 现在分两条路：
      * - **配色不变**（[Ui.isDark] == 目标色）→ 只重画那三行（[renderAppearanceRows]），
-     *   页面本身一动不动，自然也就不用 `recreate`。
-     * - **配色要变** → 颜色是建 View 时烘进 drawable / Paint 的，**必须重建**。
-     *   首选让系统来做：[Ui.applyAppNightMode] 会触发一次配置变更，系统自己重建本页
-     *   （那时这个兜底回调跑在被销毁的旧实例上，`isDestroyed` 直接短路，不会重建第二次）。
-     *   个别 ROM 不发那次配置变更时，才由这里补一刀。
+     *   页面本身一动不动，自然也就不用重建。
+     * - **配色要变** → 颜色是建 View 时烘进 drawable / Paint 的，**整套 View 必须换掉**。
+     *   ★ 本页在 manifest 里声明了 `configChanges="uiMode"`，所以系统**不会**销毁重建，
+     *   而是回调 [onConfigurationChanged] —— 那里在同一个窗口里换视图树并淡出旧画面。
+     *   Activity 重建是「窗口先没、新窗口后到」，中间那几帧谁也盖不住，怎么调都是一闪。
      */
     private fun applyThemeMode(mode: String) {
         if (store.themeMode == mode) return
-        val wasDark = Ui.isDark
+        // 同上：拿本页真正画出来的配色当基准，别拿全局 palette（服务会抢着改它）。
+        val wasDark = paintedDark
         store.themeMode = mode
-        val wantDark = Ui.resolveDark(this)
+        // 目标色自己算：刚点下去这一拍 `resources.configuration` 还是上一档的
+        // （应用级夜间模式要等 applyAppNightMode 之后才跟上），不能拿它当目标。
+        val wantDark = when (mode) {
+            SettingsStore.THEME_MODE_LIGHT -> false
+            SettingsStore.THEME_MODE_DARK -> true
+            else -> Ui.systemDark(this)
+        }
         if (wantDark == wasDark) {
-            // 配色没变：只挪对勾。**不碰 applyAppNightMode 之外的东西，也不 recreate。**
+            // 配色没变：只挪对勾。**不碰 applyAppNightMode 之外的东西，也不重建。**
             Ui.applyAppNightMode(this)
             renderAppearanceRows()
             return
         }
+        // ★ **同步换色，不等系统那次配置变更**：`setApplicationNightMode` 的变更在 ColorOS 上
+        //   可能迟到几百毫秒（用户：「延迟了很久才变」），个别时候干脆不来（「必须退出重进」）。
+        Ui.attachAs(this, wantDark)
+        repaintForTheme()
+        // 系统控件（Switch / SeekBar）与 `values-night` 靠它跟上。它引发的配置变更到这里
+        // 已经是同一套配色，[onConfigurationChanged] 会直接返回，不会再重建一次。
         Ui.applyAppNightMode(this)
-        // 兜底：系统没有因为这次变更重建本页时，自己补一次（实例还活着 = 没被重建）。
-        mainHandler.postDelayed(
-            {
-                if (isFinishing || isDestroyed) return@postDelayed
-                Ui.attach(this)
-                recreate()
-            },
-            THEME_SETTLE_MS,
-        )
+    }
+
+    /**
+     * 配置变更（主要是深浅色）。
+     *
+     * ★ 本页声明了 `configChanges="uiMode"`，所以这里是**唯一**会走到「换配色」的地方，
+     * 而且是**同一个窗口内**换：先把旧画面抓下来，`setContentView` 换整套视图，再把旧画面
+     * 盖上去淡出（见 [ThemeFade]）。窗口不销毁就没有那几帧空白，过渡才真的平滑。
+     *
+     * 只处理配色真的变了的情况：字体缩放、密度之类的配置变更也会进来，那些不归这里管。
+     */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (isFinishing || isDestroyed) return
+        // ★ 判据必须是 [paintedDark]（本页**画出来**的那套），不能用 [Ui.isDark]：
+        //   `Ui` 是进程级单例，[OverlayGestureService] 也收到了这次配置变更、抢先
+        //   `Ui.attach` 把 palette 换掉了。拿 `Ui.isDark` 比就是「自己和自己比」——
+        //   永远相等，于是本页一次都不重画（用户：「跟随系统，系统从状态栏切换了颜色
+        //   这里不会变，得退出」）。
+        val wasDark = paintedDark
+        Ui.attach(this)
+        if (Ui.isDark == wasDark) return
+        repaintForTheme()
+    }
+
+    /**
+     * 按当前 palette 把整套视图换掉（同一个窗口内，旧画面盖上去淡出）。
+     *
+     * 颜色是建 View 时烘进去的 ⇒ 配色变了只能重建视图树，改 drawable / Paint 没用。
+     * 调用前 palette 必须已经是目标配色（见 [Ui.attach]）。
+     */
+    private fun repaintForTheme() {
+        val shot = ThemeFade.capture(this)
+        // 停在哪一格要带过去（buildContent 按 [initialTab] 落位）。
+        initialTab = currentTab
+        setContentView(buildContent())
+        paintedDark = Ui.isDark
+        refreshStatus()
+        if (shot != null) ThemeFade.play(this, shot)
     }
 
     /** 「更新与下载」入口行的默认副标题：**里面有什么**（版本号在它上面那一行）。 */

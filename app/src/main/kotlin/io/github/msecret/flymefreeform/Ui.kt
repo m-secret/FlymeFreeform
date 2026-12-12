@@ -5,6 +5,8 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.content.res.Resources
+import android.provider.Settings
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
@@ -272,7 +274,17 @@ object Ui {
      * [context] 传 Activity 时顺手把状态栏 / 导航栏的图标深浅也设对（见 [styleSystemBars]）。
      */
     fun attach(context: Context) {
-        theme = if (resolveDark(context)) DARK else LIGHT
+        attachAs(context, resolveDark(context))
+    }
+
+    /**
+     * 按**指定**的深浅换 palette。
+     *
+     * 用于「用户刚点了某一档」那一刻：这时 `resources.configuration` 还是上一档的值
+     * （应用级夜间模式要等 [applyAppNightMode] 之后才跟上），只能由调用方把目标色算好传进来。
+     */
+    fun attachAs(context: Context, dark: Boolean) {
+        theme = if (dark) DARK else LIGHT
         (context as? Activity)?.let(::styleSystemBars)
     }
 
@@ -282,6 +294,9 @@ object Ui {
      * ★ **先看设置、再看系统**：`setApplicationNightMode` 触发的配置变更要过一拍才落到
      * `resources.configuration` 上，而界面是当场建的。只读系统的话，从「深色」切到「浅色」
      * 会有一瞬间仍按旧 uiMode 画（用户看到的就是「切了没反应，退出再进才好」）。
+     *
+     * ★ 「跟随系统」读 `resources.configuration`：应用级夜间模式是 AUTO 时，它就是系统值；
+     * 而且 Activity 被系统重建 / 收到配置变更时，这一份**一定**已经是新的。
      */
     fun resolveDark(context: Context): Boolean =
         when (SettingsStore(context).themeMode) {
@@ -291,6 +306,28 @@ object Ui {
                 (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
                     Configuration.UI_MODE_NIGHT_YES
         }
+
+    /**
+     * 系统**真正**的深浅（不受应用级夜间模式影响）。
+     *
+     * 只在「用户点了跟随系统」那一刻用：那时 `resources.configuration` 还是上一档强制值，
+     * 只能问系统本身。三个来源的可靠性：
+     * - `Resources.getSystem()`：Activity 被系统重建的那一拍**还没跟上**（实测仍报旧值）；
+     * - 系统设置 `ui_night_mode`（1 = 浅 / 2 = 深）：就是状态栏那个开关，写下去立刻是新的；
+     * - 定时深色时它是 0/3，退回系统资源的实际 uiMode。
+     */
+    fun systemDark(context: Context): Boolean {
+        val raw = runCatching {
+            Settings.Secure.getInt(context.contentResolver, "ui_night_mode")
+        }.getOrNull()
+        return when (raw) {
+            2 -> true
+            1 -> false
+            else ->
+                (Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+                    Configuration.UI_MODE_NIGHT_YES
+        }
+    }
 
     /**
      * 把「外观」三档同步给系统：应用级 uiMode 一改，资源目录（`values-night`）、
@@ -1237,6 +1274,88 @@ object Ui {
         }
         wrapper.addView(bar)
         return wrapper
+    }
+}
+
+/**
+ * 深浅色切换的交叉淡化。
+ *
+ * 颜色是建 View 时烘进 drawable / Paint 的（见 [Ui.attach]）⇒ 切档必须把整套 View 换掉。
+ * 换的那一拍是「旧画面消失、新画面直接顶上」，用户看到的就是一闪。
+ *
+ * 这里把旧画面先抓成一张位图，换完新 View 后盖在最上层淡出：旧配色慢慢让位给新配色。
+ *
+ * ★ 位图存在静态字段里跨 Activity 实例传（重建换实例、不换进程）。
+ * ★ **必须同一个窗口**：Activity 被销毁重建时窗口先没、新窗口后到，中间那几帧谁也盖不住，
+ *   所以 MainActivity 声明 `configChanges="uiMode"`，在 `onConfigurationChanged` 里原地换
+ *   视图树，窗口不动。
+ */
+object ThemeFade {
+
+    /** 正在淡出的那层。连续切档时先撤掉它，免得下一张抓图把它也拍进去。 */
+    private var veil: ImageView? = null
+    private var veilBitmap: Bitmap? = null
+
+    private const val FADE_MS = 280L
+
+    /**
+     * 把当前窗口抓成一张位图（抓不到返回 null）。
+     *
+     * ★ 这里用 `decorView.draw(canvas)` 而不是 [PixelCopy]：调用点紧接着就会
+     * `setContentView` 把旧 View 树整棵丢掉，`draw()` 顺带清掉绘制标志也无所谓 ——
+     * 反过来，PixelCopy 是异步的，等它回来旧树已经被换了，抓到的就是新画面。
+     */
+    fun capture(activity: Activity): Bitmap? {
+        dropVeil()
+        val decor = activity.window?.decorView ?: return null
+        if (decor.width <= 0 || decor.height <= 0) return null
+        return runCatching {
+            Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888).also {
+                decor.draw(Canvas(it))
+            }
+        }.getOrNull()
+    }
+
+    /** 把 [bitmap] 盖在新内容上淡出。`setContentView` 之后调。 */
+    fun play(activity: Activity, bitmap: Bitmap) {
+        val decor = activity.window?.decorView as? ViewGroup
+        if (decor == null) {
+            bitmap.recycle()
+            return
+        }
+        val layer =
+            ImageView(activity).apply {
+                setImageBitmap(bitmap)
+                scaleType = ImageView.ScaleType.FIT_XY
+                // 不消费触摸：淡出这 280ms 里点下去的东西照旧落到下面的控件上。
+                isClickable = false
+                isFocusable = false
+            }
+        veil = layer
+        veilBitmap = bitmap
+        decor.addView(
+            layer,
+            ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        // 等一帧再淡：这一帧新内容才完成首次 layout/draw，直接淡会先露一帧底。
+        decor.post {
+            layer.animate()
+                .alpha(0f)
+                .setDuration(FADE_MS)
+                .setInterpolator(DecelerateInterpolator())
+                .withEndAction { dropVeil() }
+                .start()
+        }
+    }
+
+    /** 撤掉正在淡出的那层并回收位图。 */
+    private fun dropVeil() {
+        val layer = veil ?: return
+        veil = null
+        (layer.parent as? ViewGroup)?.removeView(layer)
+        layer.setImageDrawable(null)
+        veilBitmap?.recycle()
+        veilBitmap = null
     }
 }
 
