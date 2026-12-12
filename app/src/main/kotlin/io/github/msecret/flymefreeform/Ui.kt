@@ -201,11 +201,10 @@ object Ui {
             stateLayer = 0x1F1A1A1A,
             accentSoft = 0x1F1D9E75,
             textWeak = 0xFFB0B0B0.toInt(),
-            // ★ 不能是纯白：卡片本身就是白的，65% 纯白盖上去两者都是 255，浮岛在长列表上直接
-            // 消失（用户：「切到已添加才有背景，在未添加没有」——已添加是空页，露着浅底才看得见）。
-            // 掺一点冷灰，白卡上的浮岛才是一块**比卡略沉**的玻璃。
-            glassFill = 0xC2E1E5EC.toInt(),
-            glassHighlight = 0x40FFFFFF,
+            // ★ 底色必须是**白**的（用户对比 1.2.4：「底栏颜色才对，现在感觉灰灰的」）。
+            // 「白卡上看不见」不靠把底色调灰来解决，靠 [glassEdge] 那道 1px 细线 + 朝下的投影。
+            glassFill = 0xA6FFFFFF.toInt(),
+            glassHighlight = 0x59FFFFFF,
             glassEdge = 0x33000000,
             cardFill = 0xF7FFFFFF.toInt(),
             cardGloss = 0x59FFFFFF,
@@ -242,8 +241,7 @@ object Ui {
             stateLayer = 0x1FFFFFFF,
             accentSoft = 0x334FD8AC,
             textWeak = 0xFF6E7473.toInt(),
-            // 深色同理：85% 的卡片色压在卡片上等于同色，浮岛会融进列表。
-            glassFill = 0xD92C3231.toInt(),
+            glassFill = 0xD91A1E1D.toInt(),
             glassHighlight = 0x14FFFFFF,
             glassEdge = 0x2EFFFFFF,
             cardFill = 0xE61A1E1D.toInt(),
