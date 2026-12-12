@@ -325,60 +325,27 @@ class MainActivity : Activity() {
         buildFeatureTab()
         buildSettingsTab()
 
-        // 三块都留在容器里，切换只改可见性（见类注释）。
-        page.content.addView(callTab)
-        page.content.addView(featureTab)
-        page.content.addView(settingsTab)
+        // 三块各自落在轨道的一格里（横向跟手滑动靠三页同屏排开）。
+        page.content(0).addView(callTab)
+        page.content(1).addView(featureTab)
+        page.content(2).addView(settingsTab)
 
+        page.select(initialTab)
         selectTab(initialTab)
         return page
     }
 
     /**
-     * 切 tab：改可见性 + 放一段入场动画 + 刷一次状态。
+     * 切了 tab 之后要做的事：刷一次状态。
      *
-     * **底栏高亮不在这里管**：点标签和左右滑动两条路都先经过 [TabbedPage] 的 `request()`，
-     * 由它统一挪高亮再回调到这里，免得两条路各挪一次、顺序一乱就不同步。
+     * **底栏高亮不在这里管**：点标签和左右滑动两条路都先经过 [TabbedPage]，由它统一挪高亮
+     * 再回调到这里，免得两条路各挪一次、顺序一乱就不同步。
      *
-     * ## 动画
-     *
-     * 新的一格从**来的方向**滑进来一小段并淡入（往右切就从右边进，往左切就从左边进），
-     * 旧的直接 `GONE`。只动新块、不做「两块同屏交叉淡出」是刻意的：这两块都很长，
-     * 交叉的那一两百毫秒里两块叠着，字会糊在一起。
-     *
-     * 位移取 [SLIDE_DP] 这么一小段而不是整屏宽：底栏没动、标题也没动，整屏推会觉得
-     * 「这一页整个飞了出去」，一小段位移＋淡出更贴合「换了一格内容」。
+     * ★ 也不在这里切可见性：三页现在**同时**挂在轨道上（见 [TabbedPage]），滑到一半要看见
+     * 邻页，`GONE` 掉会直接露出页面底色。位置全部由轨道偏移决定。
      */
     private fun selectTab(index: Int) {
-        val tabs = listOf(callTab, featureTab, settingsTab)
-        tabs.forEachIndexed { i, view ->
-            if (i == index) {
-                if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
-            } else {
-                view.visibility = View.GONE
-            }
-        }
-
-        // 首次搭建（currentTab 还是 -1）不滑，只让内容淡出来——那时还没有「上一格」可以比方向。
-        if (index != currentTab) {
-            val target = tabs[index]
-            val fromRight = index > currentTab
-            val slide = if (currentTab < 0) 0f else Ui.dp(this, if (fromRight) SLIDE_DP else -SLIDE_DP).toFloat()
-            target.alpha = 0f
-            target.translationX = slide
-            // 轻微放大一点点进场（C17 的柔性反馈）：位移为主、缩放只是让它有点「弹」。
-            target.scaleX = SLIDE_FROM_SCALE
-            target.scaleY = SLIDE_FROM_SCALE
-            target.animate()
-                .alpha(1f)
-                .translationX(0f)
-                .scaleX(1f)
-                .scaleY(1f)
-                .setDuration(SLIDE_MS)
-                .setInterpolator(DecelerateInterpolator())
-                .start()
-            currentTab = index
-        }
+        currentTab = index
         refreshStatus()
     }
 
@@ -1501,12 +1468,7 @@ class MainActivity : Activity() {
                 TabItem("设置", R.drawable.ic_tab_settings),
             )
 
-        /** 切页动画：新一格滑进来的位移（dp，经 [Ui.dp] 按短边缩放）与时长（ms）。 */
-        const val SLIDE_DP = 28
-        const val SLIDE_MS = 200L
-
         /** 切页入场时的起始缩放：只差一点点，够让翻页「有体积」，别让人看着像在抖。 */
-        const val SLIDE_FROM_SCALE = 0.985f
 
         /**
          * **没有区块标题**的那一格，用这段留白把内容从大标题下拉下来（原来是标题自己占的高度）。

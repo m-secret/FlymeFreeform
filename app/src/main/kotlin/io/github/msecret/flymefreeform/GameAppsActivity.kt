@@ -88,26 +88,26 @@ class GameAppsActivity : Activity() {
     }
 
     private fun buildContent(): View {
-        page = TabbedPage(this, "游戏应用", TAB_ITEMS) { index -> showTab(index) }
+        page = TabbedPage(this, "游戏应用", TAB_ITEMS, sharedPage = true) { index -> showTab(index) }
         searchBar = buildSearchBar()
         page.swipeIgnore = searchBar
-        page.content.addView(Ui.spacer(this, 8))
-        page.content.addView(searchBar)
+        page.content(0).addView(Ui.spacer(this, 8))
+        page.content(0).addView(searchBar)
         // 搜索栏和列表之间留一道缝：贴在一起像同一张卡，第一行看着像是搜索框的一部分。
-        page.content.addView(Ui.spacer(this))
+        page.content(0).addView(Ui.spacer(this))
 
         emptyView =
             Ui.hint(this, "正在读取应用列表…").apply {
                 setPadding(0, Ui.dp(this@GameAppsActivity, 12), 0, 0)
             }
-        page.content.addView(emptyView)
+        page.content(0).addView(emptyView)
 
         // 两栏各一个行容器：切栏时只换可见性 —— 每切一次重建两百行正是「卡一下」的来源。
         pendingGroup = CardGroup(this)
         addedGroup = CardGroup(this)
         addedGroup.visibility = View.GONE
-        page.content.addView(pendingGroup)
-        page.content.addView(addedGroup)
+        page.content(0).addView(pendingGroup)
+        page.content(0).addView(addedGroup)
         return page
     }
 

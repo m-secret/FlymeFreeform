@@ -25,12 +25,17 @@ import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.SystemClock
 import android.util.TypedValue
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.animation.DecelerateInterpolator
@@ -49,7 +54,7 @@ import kotlin.math.min
  * 统一的设计语言 —— **ColorOS 17 观感**（在本项目里手写实现）。
  *
  * 2026-12-12 从 Material 3 口径改成 ColorOS 17（用户：「页面能不能用 coloros17 的风格」）：
- * **全局一套大圆角**（[SHAPE_MEDIUM] 20dp）、卡片/浮岛一圈**光感细描边**（[COLOR_GLASS_EDGE]）、
+ * **全局一套大圆角**（[SHAPE_MEDIUM] 20dp）、卡片靠**底色差 + 阴影**分层（**不描边**，见 [cardShape]）、
  * 底栏改成**浮岛胶囊**（见 [TabStrip]）、按压泛光用**主色**（[rippleOver]）、选中药丸带弹性。
  * 下面 M3 的 color roles / type scale 仍然沿用（ColorOS 也是按角色分色）。
  *
@@ -151,8 +156,6 @@ object Ui {
         val stateLayer: Int,
         val accentSoft: Int,
         val textWeak: Int,
-        /** 卡片 / 浮岛那圈「光感描边」（ColorOS 17 的哑光细边）。 */
-        val glassEdge: Int,
         /** 玻璃浮岛的**半透明底色**：能透出下面滚过的内容，才叫液态玻璃。 */
         val glassFill: Int,
         /** 玻璃顶缘的一层反光渐变（上亮下透）。 */
@@ -190,10 +193,9 @@ object Ui {
             stateLayer = 0x1F1A1A1A,
             accentSoft = 0x1F1D9E75,
             textWeak = 0xFFB0B0B0.toInt(),
-            glassEdge = 0x14000000,
             glassFill = 0xB8FFFFFF.toInt(),
             glassHighlight = 0x59FFFFFF,
-            cardFill = 0xD9FFFFFF.toInt(),
+            cardFill = 0xF7FFFFFF.toInt(),
             cardGloss = 0x59FFFFFF,
             aurora = 0x1F1D9E75,
         )
@@ -228,7 +230,6 @@ object Ui {
             stateLayer = 0x1FFFFFFF,
             accentSoft = 0x334FD8AC,
             textWeak = 0xFF6E7473.toInt(),
-            glassEdge = 0x1FFFFFFF,
             glassFill = 0xD91A1E1D.toInt(),
             glassHighlight = 0x14FFFFFF,
             cardFill = 0xE61A1E1D.toInt(),
@@ -365,9 +366,6 @@ object Ui {
 
     /** state layer 覆盖色：onSurface 的 12%（深色下是白色 12%）。 */
     internal val STATE_LAYER: Int get() = theme.stateLayer
-
-    /** 卡片与浮岛外那圈细描边（ColorOS 17 的光感边：浅色 8% 黑、深色 12% 白）。 */
-    val COLOR_GLASS_EDGE: Int get() = theme.glassEdge
 
     /** 玻璃浮岛的半透明底（白 72% / 深色 85%）。 */
     internal val COLOR_GLASS_FILL: Int get() = theme.glassFill
@@ -685,26 +683,21 @@ object Ui {
      * 而不是一张白纸——这就是用户说的「通透」。[withEdge] 给 [CardGroup] 用：它把描边画在
      * `foreground`（压在所有行之上），底上再描一圈会变成 2dp 的双线。
      */
+    /**
+     * 卡片：圆角 + 半透明填充 + 顶缘反光，**不画描边**。
+     *
+     * ★ 曾经有一圈 1dp、8% 黑的「光感边」。在浅色页上它就是一圈**若隐若现的黑带**——
+     * 官方的分层靠的是「底色差 + 阴影」，从不画线。别再把它加回来。
+     */
     fun cardShape(
         context: Context,
         radiusDp: Int = RADIUS_CARD,
-        withEdge: Boolean = true,
     ): Drawable =
         RoundSurfaceDrawable(
             radius = dp(context, radiusDp).toFloat(),
             fill = COLOR_CARD_FILL,
             gloss = COLOR_CARD_GLOSS,
-            edge = if (withEdge) COLOR_GLASS_EDGE else Color.TRANSPARENT,
-            edgeWidth = if (withEdge) dp(context, 1).toFloat().coerceAtLeast(1f) else 0f,
         )
-
-    /** 只要那圈描边、不要填充：给 [CardGroup] 这类自己刷子 View 底色的容器用。 */
-    internal fun cardEdge(context: Context, radiusDp: Int = RADIUS_CARD): GradientDrawable =
-        GradientDrawable().apply {
-            cornerRadius = dp(context, radiusDp).toFloat()
-            setColor(Color.TRANSPARENT)
-            setStroke(dp(context, 1), COLOR_GLASS_EDGE)
-        }
 
     /**
      * 单张独立容器（不分组时用）。
@@ -1264,11 +1257,8 @@ class CardGroup(context: Context) : LinearLayout(context) {
     init {
         orientation = VERTICAL
         // 整组**一张卡**：底色 + 顶缘反光由组自己画。每行各刷一层半透明填充会在组内叠出
-        // 深浅不一的接缝（叠两层也变浑），所以行只负责水波纹。
-        background = Ui.cardShape(context, withEdge = false)
-        // 组外一圈光感描边：画在子 View **之上**。行底自己不能带描边——每行都描一圈，
-        // 组内就会冒出一堆横线（用户两轮否掉过的那个观感）。
-        foreground = Ui.cardEdge(context)
+        // 深浅不一的接缝（叠两层也变浑），所以行只负责水波纹。**不描边**，理由见 [Ui.cardShape]。
+        background = Ui.cardShape(context)
         // 连阴影都没有的话，半透明卡只是「一块磨砂塑料」；2dp 足够看出厚度，又不至于脏。
         if (!Ui.isDark) {
             elevation = Ui.dp(context, 2).toFloat()
@@ -1427,33 +1417,45 @@ class TabStrip(
             1f
         }
 
+    /**
+     * 岛的圆角（px）。
+     *
+     * ★ 玻璃、阴影、轮廓必须**用同一个数**。老写法里玻璃的 outline 用 `30 × density`
+     * （原生 density），描边却用 [Ui.dp]（按屏幕短边缩放）：手机上两者恰好相等，平板短边
+     * 一长，玻璃被裁成小圆角、描边画成大圆角，四角一错开就是「左右两边两层」。
+     */
+    private val islandRadiusPx: Float = Ui.dpF(context, ISLAND_RADIUS_DP * compactScale).toFloat()
+
     /** 玻璃底子：画在岛的 background 上，尺寸跟着岛走（不会反过来把岛撑大）。 */
-    private val glass = GlassDrawable(context)
+    private val glass = GlassDrawable(context, islandRadiusPx)
 
     /**
      * 浮岛：整条底栏浮在页面上的一块圆角胶囊（ColorOS 17 的浮岛式导航）。
      *
-     * 底子由 [glass] 画（模糊的内容 + 半透明白 + 顶缘反光），描边画在 `foreground`——否则
-     * 会被玻璃盖住，圆角边缘糊成一片。圆角靠 `clipToOutline` 裁。
+     * 底子由 [glass] 画（模糊的内容 + 半透明白 + 顶缘反光），轮廓交给 [outlineProvider]：
+     * 阴影、裁切、玻璃三处半径共用一个值，不会再出现两套圆角。
      *
-     * ⚠️ 必须声明在 [compactScale] **之后**：[island] 的阴影、描边走 [dp]，早读会拿到 0。
+     * ⚠️ 必须声明在 [compactScale] **之后**：[island] 的阴影走 [dp]，早读会拿到 0。
      */
     private val island =
         LinearLayout(context).apply {
             orientation = VERTICAL
             background = glass
-            foreground = islandEdge()
+            outlineProvider =
+                object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(
+                            0,
+                            0,
+                            view.width,
+                            view.height,
+                            minOf(islandRadiusPx, view.height / 2f),
+                        )
+                    }
+                }
             clipToOutline = true
             // 浮岛靠阴影浮起来：压在小弯的投影上才有厚度。
             elevation = dp(ISLAND_SHADOW_DP).toFloat()
-        }
-
-    /** 1dp 光感描边。画在 `foreground`：否则会被底层玻璃盖住，圆角边缘糊成一片。 */
-    private fun islandEdge(): Drawable =
-        GradientDrawable().apply {
-            cornerRadius = dp(ISLAND_RADIUS_DP).toFloat()
-            setColor(Color.TRANSPARENT)
-            setStroke(dp(1).coerceAtLeast(1), Ui.COLOR_GLASS_EDGE)
         }
 
     /** 当前高亮项；`-1` = 还没选过。 */
@@ -1954,16 +1956,8 @@ private class RoundSurfaceDrawable(
     private val radius: Float,
     private val fill: Int,
     private val gloss: Int,
-    private val edge: Int,
-    private val edgeWidth: Float,
 ) : Drawable() {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill }
-    private val edgePaint =
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = edgeWidth
-            color = edge
-        }
     private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private var glossKey = -1
@@ -1993,15 +1987,6 @@ private class RoundSurfaceDrawable(
             canvas.drawRect(outer, glossPaint)
         }
         canvas.restore()
-        if (edgeWidth > 0f && Color.alpha(edge) > 0) {
-            // 描边往里收半个线宽：贴边画会被 View 边界裁掉一半，看着只有 0.5dp。
-            val inset = edgeWidth / 2f
-            roundPath(
-                RectF(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset),
-                (radius - inset).coerceAtLeast(0f),
-            )
-            canvas.drawPath(path, edgePaint)
-        }
     }
 
     private fun roundPath(rect: RectF, r: Float) {
@@ -2040,7 +2025,7 @@ private class RoundSurfaceDrawable(
  *
  * ⚠️ 抓帧是**软件绘制**，很贵：只许在滚动 / 切页 / 布局之后按节流调用（见 [refresh]）。
  */
-private class GlassDrawable(context: Context) : Drawable() {
+private class GlassDrawable(context: Context, private val radiusPx: Float) : Drawable() {
     /** 玻璃要画在哪：拿它的窗口坐标去对齐抓帧的偏移（Drawable 自己没有坐标）。 */
     var host: View? = null
 
@@ -2051,7 +2036,7 @@ private class GlassDrawable(context: Context) : Drawable() {
     private var glossPaint: Paint? = null
     private var glossHeight = -1
     private var lastCaptureAt = 0L
-    private val density = context.resources.displayMetrics.density
+    private val clipPath = Path()
 
     /** 上一帧看到的内容滚动量：只在它变化时重抓，静止时每帧只是读一个 int。 */
     private var lastScrollY = Int.MIN_VALUE
@@ -2134,10 +2119,16 @@ private class GlassDrawable(context: Context) : Drawable() {
     override fun draw(canvas: Canvas) {
         val area = bounds
         val bmp = bitmap
-        if (bmp != null) {
-            canvas.drawBitmap(bmp, null, RectF(area), bitmapPaint)
-        }
         val rect = RectF(area)
+        // 自己裁圆角，不指望宿主的 clipToOutline：填充是**矩形**，一旦裁切用的半径和描边
+        // 半径不一致，四角就会漏出直角，看着像「外面一圈圆角、里面一个方框」两层。
+        clipPath.reset()
+        clipPath.addRoundRect(rect, radiusPx, radiusPx, Path.Direction.CW)
+        val save = canvas.save()
+        canvas.clipPath(clipPath)
+        if (bmp != null) {
+            canvas.drawBitmap(bmp, null, rect, bitmapPaint)
+        }
         canvas.drawRect(rect, fillPaint)
         val gloss =
             glossPaint?.takeIf { glossHeight == area.height() } ?: Paint().apply {
@@ -2156,11 +2147,11 @@ private class GlassDrawable(context: Context) : Drawable() {
                 glossHeight = area.height()
             }
         canvas.drawRect(rect, gloss)
+        canvas.restoreToCount(save)
     }
 
     override fun getOutline(outline: Outline) {
-        // 给宿主的 `clipToOutline` 用：圆角裁切全靠它。
-        outline.setRoundRect(bounds, GLASS_RADIUS_DP * density)
+        outline.setRoundRect(bounds, radiusPx)
     }
 
     override fun setAlpha(alpha: Int) = Unit
@@ -2175,10 +2166,7 @@ private class GlassDrawable(context: Context) : Drawable() {
         const val GLASS_SCALE = 0.18f
 
         /** 两次抓帧的最小间隔（ms）：约 30fps，滚动时不会因为软件绘制掉帧。 */
-        const val GLASS_INTERVAL_MS = 32L
-
-        /** 圆角，需与 [TabStrip] 的 `ISLAND_RADIUS_DP` 一致。 */
-        const val GLASS_RADIUS_DP = 30f
+        const val GLASS_INTERVAL_MS = 48L
     }
 }
 
@@ -2200,37 +2188,58 @@ private class GlassDrawable(context: Context) : Drawable() {
  *
  * ## 内容区怎么用
  *
- * [content] 是已经带好左右边距的竖向容器，往里 `addView` 就行。切换 tab 有两条路：
- *
- * - **推荐**：几格内容**一次性都建好**塞进 [content]，切换只改各块的 `visibility`
- *   （MainActivity 就是这么做的）。好处是各块里的 View 引用一直有效，「刷新状态」不用管当前
- *   停在哪一格；代价是内容常驻内存（这几屏的量可以忽略）。
- * - 切一次建一次（`removeAllViews()` + `addView`）：省内存，但每次都丢滚动位置、还得把所有
- *   状态重新灌一遍，并且会重放子 View 的入场动效。
+ * 每格一个滚动区（[content] 按格取），往里 `addView` 就行。三格**一次性都建好**、常驻在轨道上：
+ * 各块的 View 引用一直有效，「刷新状态」不用管当前停在哪一格；代价是内容常驻内存（这几屏的
+ * 量可以忽略），换来的是滑到一半能看见邻页、以及各格各自保留滚动位置。
  *
  * ## 左右滑动切页
  *
- * 内容区上挂了一个**只认横向**的手势（见 [SwipeAwareScrollView]）：横向位移超过 [Ui.SWIPE_MIN_DP]
- * 且至少是纵向的 1.5 倍才切页，否则一律放给滚动（但一旦认出是横滑，整笔手势就不再竖滚）。
+ * 内容区上挂了一个**只认横向**的手势（见 [SwipeAwareScrollView]）。认出横滑后整条轨道跟着
+ * 手指走（每格宽度 = 视口宽），松手时**过半个屏或甩得够快**才换页，否则弹回；两端带橡皮筋。
  *
- * 判定用「拖动位移」而不是 fling 速度——**慢慢拖过去也该切页**，只认「甩」会让人觉得时灵时不灵。
+ * 判定同时看位移和速度：只认位移会让人觉得「慢慢拖也切不了」，只认速度又会一点就飞。
  */
 class TabbedPage(
     context: Context,
     title: String,
     tabs: List<TabItem>,
+    /**
+     * 多格**共用同一页内容**：格子只当筛选切换（「游戏应用」的未添加 / 已添加就是这种）。
+     * 这时不建轨道、横滑也不切页，只把点击交给 [onSelect]。
+     */
+    private val sharedPage: Boolean = false,
     private val onSelect: (Int) -> Unit,
 ) : LinearLayout(context) {
 
-    /** 可滚动的内容区。 */
-    val content: LinearLayout
+    /**
+     * 每格一个滚动区，横向排成一条**轨道**；拖动时整条跟着手指走，松手按位移吸附。
+     *
+     * 早先是「一个滚动区 + 换内容」，横滑走满 56dp 就直接切页 → 「滑动不跟手，直接就滑过去，
+     * 应该有那种滑了半屏」（用户 2026-12-12）。现在改成标准分页语义：拖到哪页看哪页，
+     * 过 1/2 屏（或快速一甩）才换页，否则弹回原位。
+     *
+     * 顺带修掉一个老毛病：三格原先共用一个滚动区，切页后滚动位置会沿用上一页。
+     */
+    private val slides = ArrayList<SwipeAwareScrollView>()
+
+    /** 每格滚动区里那个装内容的竖容器（对外用 [content] 取）。 */
+    private val pages = ArrayList<LinearLayout>()
+
+    /** 轨道容器：三格都摆进来，靠 translationX 排开，视口外的部分被裁掉。 */
+    private val pager = FrameLayout(context)
 
     private val tabStrip: TabStrip
     private val tabCount = tabs.size
     private var currentIndex = 0
 
-    /** 可滚动区本身：切页后要能回到顶部。 */
-    private var scroll: ScrollView? = null
+    /** 轨道当前偏移（px）：`currentIndex × 宽` 是停在第 [currentIndex] 格时的值。 */
+    private var trackOffset = 0f
+
+    /** 松手后的吸附动画；拖动开始时必须打断它，否则两根手指抢同一个偏移。 */
+    private var snap: ValueAnimator? = null
+
+    /** 当前被设成 VISIBLE 的那一对格（`first..second`）：只在它变化时才改 visibility。 */
+    private var visibleWindow: Pair<Int, Int>? = null
 
     /** 落在这里面的手势不参与切页（例如搜索框里横拖是在选字）。 */
     var swipeIgnore: View? = null
@@ -2248,73 +2257,227 @@ class TabbedPage(
         if (title.isNotEmpty()) head.addView(Ui.title(context, title))
         addView(head)
 
-        content =
-            LinearLayout(context).apply {
-                this.orientation = VERTICAL
-                // 底部给浮岛让位：底栏现在**盖在内容上**，不留这段的话最后一格卡片永远被压住。
-                setPadding(
-                    Ui.dp(context, 16),
-                    0,
-                    Ui.dp(context, 16),
-                    Ui.dp(context, BOTTOM_CLEARANCE_DP),
-                )
-            }
-        val scroll =
-            SwipeAwareScrollView(
-                context = context,
-                thresholdPx = Ui.dp(context, Ui.SWIPE_MIN_DP),
-                ignoreTouchIn = { swipeIgnore },
-                // 已经在最左 / 最右时不再切页，只让内容跟手走一段再弹回。
-                canSwipe = { direction -> (currentIndex + direction) in 0 until tabCount },
-            ) { direction -> request(currentIndex + direction) }
-                .apply {
+        // 三格各建一个滚动区，摆进轨道。整条轨道由 [applyTrack] 按 [trackOffset] 平移。
+        // [sharedPage] 时只建一个：内容由调用方自己按筛选换（两栏共用搜索栏，复制一份会分叉）。
+        pager.clipChildren = true
+        repeat(if (sharedPage) 1 else tabCount) { index ->
+            val page =
+                LinearLayout(context).apply {
+                    this.orientation = VERTICAL
+                    // 底部给浮岛让位：底栏**盖在内容上**，不留这段的话最后一格卡片永远被压住。
+                    setPadding(
+                        Ui.dp(context, 16),
+                        0,
+                        Ui.dp(context, 16),
+                        Ui.dp(context, BOTTOM_CLEARANCE_DP),
+                    )
+                }
+            val slide =
+                SwipeAwareScrollView(
+                    context = context,
+                    ignoreTouchIn = { if (sharedPage || index == currentIndex) swipeIgnore else null },
+                    track =
+                        object : SwipeTrack {
+                            override fun onDrag(dx: Float) = dragTrack(dx)
+                            override fun onRelease(dx: Float, velocityX: Float) =
+                                releaseTrack(velocityX)
+                        },
+                ).apply {
                     // 底色由外层（本页的 Aurora）铺，这里留透明：再刷一层会盖掉光晕。
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     // 内容比屏幕矮时也把根容器拉到整屏高，底色才能铺满（同 [Ui.scrollPage]）。
                     isFillViewport = true
-                    // 宽度铺满、不限宽（理由见 [Ui.scrollPage]）。
-                    addView(content)
+                    addView(page)
                 }
-        this.scroll = scroll
+            pages += page
+            slides += slide
+            pager.addView(
+                slide,
+                FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+            )
+        }
 
-        tabStrip = TabStrip(context, tabs) { index -> request(index) }
+        tabStrip = TabStrip(context, tabs) { index -> settleTo(index) }
 
         // 底栏**浮在内容之上**（FrameLayout 叠层）。玻璃的含义就是「下面有东西滚过去」；
         // 以前它在内容下方另占一行，玻璃后面永远只是同一块页面底色，怎么调都像块白板。
         val stage = FrameLayout(context)
-        stage.addView(scroll, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        stage.addView(pager, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         stage.addView(
             tabStrip,
             FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
         )
         addView(stage, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // 玻璃要抓「内容区」背后那一块，滚动 / 切页后重抓。
-        tabStrip.bindGlassSource(scroll)
-        scroll.setOnScrollChangeListener { _, _, _, _, _ -> tabStrip.refreshGlass() }
+        // 玻璃要抓「当前那格」背后的一块，滚动 / 切页后重抓。
+        slides.forEach { slide ->
+            slide.setOnScrollChangeListener { _, _, _, _, _ -> tabStrip.refreshGlass() }
+        }
+        rebindGlass()
     }
+
+    /** 第 [index] 格的滚动区内容容器。 */
+    fun content(index: Int): LinearLayout = pages[index]
 
     /** 改一格底栏的文字（例如带数字的「未添加 93」）。 */
     fun setTabTitle(index: Int, title: String) = tabStrip.setTitle(index, title)
 
-    /** 内容回到顶部（同一个滚动区里换内容时用）。 */
+    /** 当前格的内容回到顶部。 */
     fun scrollToTop() {
-        scroll?.scrollTo(0, 0)
+        slides.getOrNull(currentIndex)?.scrollTo(0, 0)
+    }
+
+    /** 外部直接指定停在哪一格（首屏定初始 tab 用，不带滑动动画）。 */
+    fun select(index: Int) {
+        val target = index.coerceIn(0, tabCount - 1)
+        if (sharedPage) {
+            commit(target)
+            return
+        }
+        trackOffset = target * pager.width.toFloat()
+        applyTrack()
+        commit(target)
     }
 
     /**
-     * 请求切到第 [index] 格：越界夹紧、同一格直接返回（滑动时手指一抖就会重复请求同一格）。
+     * 拖动中：整条轨道跟着手指走，两端带橡皮筋。
      *
-     * 这里先把高亮挪好再通知调用方，调用方只需要管各格内容的可见性。
+     * [dx] 是「手指相对按下点的水平位移」，往左为负 —— 往左拖，轨道往左滚、露出下一页。
      */
-    private fun request(index: Int) {
-        val target = index.coerceIn(0, tabCount - 1)
-        if (target == currentIndex) return
+    private fun dragTrack(dx: Float) {
+        if (sharedPage) return
+        val w = pager.width
+        if (w <= 0) return
+        snap?.cancel()
+        val raw = currentIndex * w - dx
+        val max = (tabCount - 1) * w.toFloat()
+        trackOffset =
+            when {
+                raw < 0f -> -minOf(-raw * EDGE_RUBBER, w * EDGE_MAX_RATIO)
+                raw > max -> max + minOf((raw - max) * EDGE_RUBBER, w * EDGE_MAX_RATIO)
+                else -> raw
+            }
+        applyTrack()
+    }
+
+    /**
+     * 松手：过半个屏、或者甩得够快，就吸附到相邻那格；否则弹回。
+     *
+     * 只认位移会让人觉得「慢慢拖也切不了」；只认速度又会一点就飞。两个都给，任一满足即可。
+     */
+    private fun releaseTrack(velocityX: Float) {
+        if (sharedPage) return
+        val w = pager.width
+        if (w <= 0) return
+        val fling = resources.displayMetrics.density * FLING_DP
+        val inPage = trackOffset - currentIndex * w
+        val target =
+            when {
+                inPage < -w / 2f || velocityX < -fling -> currentIndex + 1
+                inPage > w / 2f || velocityX > fling -> currentIndex - 1
+                else -> currentIndex
+            }.coerceIn(0, tabCount - 1)
+        settleTo(target)
+    }
+
+    /** 吸附到第 [target] 格：从当前位置动画过去，结束后再落实高亮与回调。 */
+    private fun settleTo(target: Int) {
+        val capped = target.coerceIn(0, tabCount - 1)
+        if (sharedPage) {
+            commit(capped)
+            return
+        }
+        val to = capped * pager.width.toFloat()
+        val from = trackOffset
+        if (from == to) {
+            commit(capped)
+            return
+        }
+        snap?.cancel()
+        val animator =
+            ValueAnimator.ofFloat(from, to).apply {
+                duration = SNAP_MS
+                interpolator = DecelerateInterpolator()
+                addUpdateListener {
+                    trackOffset = it.animatedValue as Float
+                    applyTrack()
+                }
+                addListener(
+                    object : AnimatorListenerAdapter() {
+                        /** 被拖动打断时不能当成「到站」：那会把中途的位置当成终点提交。 */
+                        private var interrupted = false
+
+                        override fun onAnimationCancel(animation: Animator) {
+                            interrupted = true
+                        }
+
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (interrupted) return
+                            trackOffset = to
+                            applyTrack()
+                            commit(capped)
+                        }
+                    },
+                )
+            }
+        snap = animator
+        animator.start()
+    }
+
+    /** 真正切换：挪高亮、通知调用方、重抓玻璃。重复同一格是空操作。 */
+    private fun commit(target: Int) {
+        if (target == currentIndex) {
+            tabStrip.refreshGlass()
+            return
+        }
         currentIndex = target
         tabStrip.select(target)
         onSelect(target)
-        // 切页后玻璃下面换了一批内容，等这一帧的可见性改完再抓一次。
+        rebindGlass()
+    }
+
+    /**
+     * 把轨道整体平移到 [trackOffset]。
+     *
+     * ★ 顺带只留「视口里露出来的那两页」可见（见 [syncVisibility]）：三页全 VISIBLE 时每动
+     * 一帧都要重绘三整页（含每张卡片的 elevation 阴影），真机上就是滑动时的闪烁/掉帧。
+     */
+    private fun applyTrack() {
+        val w = pager.width
+        if (w <= 0) return
+        slides.forEachIndexed { i, slide -> slide.translationX = i * w - trackOffset }
+        syncVisibility()
+    }
+
+    /** 视口里只可能同时出现相邻的两页；其余 INVISIBLE，不画也不重算阴影。 */
+    private fun syncVisibility() {
+        val w = pager.width
+        if (w <= 0) return
+        val first = (trackOffset / w).toInt().coerceIn(0, slides.lastIndex)
+        val second = (first + 1).coerceAtMost(slides.lastIndex)
+        if (visibleWindow == first to second) return
+        visibleWindow = first to second
+        slides.forEachIndexed { i, slide ->
+            val want = if (i == first || i == second) View.VISIBLE else View.INVISIBLE
+            if (slide.visibility != want) slide.visibility = want
+        }
+    }
+
+    /**
+     * 玻璃换成盯着当前这一格的滚动区。
+     *
+     * 三格各有自己的 [ScrollView]，抓错源就会「底栏里透出别的页面的内容」。
+     */
+    private fun rebindGlass() {
+        slides.getOrNull(currentIndex)?.let { tabStrip.bindGlassSource(it) }
         tabStrip.post { tabStrip.refreshGlass() }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        // 宽度变了（旋转 / 折叠 / 首次布局）：按格宽重排一下，否则三格会错位。
+        if (snap?.isRunning != true) trackOffset = currentIndex * pager.width.toFloat()
+        applyTrack()
     }
 
     private companion object {
@@ -2325,7 +2488,29 @@ class TabbedPage(
          * 宁多勿少：留少了会出现「最后一行被玻璃压着、怎么也滚不出来」。
          */
         const val BOTTOM_CLEARANCE_DP = 96
+
+        /** 轨道吸附动画时长（ms）。再短显硬、再长显拖沓。 */
+        const val SNAP_MS = 260L
+
+        /** 越界拖动时允许露出的比例（屏宽的百分之多少）：够看出「到头了」，又不会拖走半屏空白。 */
+        const val EDGE_RUBBER = 0.35f
+        const val EDGE_MAX_RATIO = 0.18f
+
+        /** 认作「甩」的速度阈值（dp/s）。慢拖靠位移，快甩靠它。 */
+        const val FLING_DP = 900f
     }
+}
+
+/**
+ * 横向手势的接管者：`onDrag` 每帧给一次位移，`onRelease` 抬手时给位移与速度。
+ *
+ * 有了它，[SwipeAwareScrollView] 自己不再判定「走够多少就切页」——切成哪页由接管者按
+ * 位移 / 速度决定（[TabbedPage] 的轨道就是这么做的）。
+ */
+private interface SwipeTrack {
+    fun onDrag(dx: Float)
+
+    fun onRelease(dx: Float, velocityX: Float)
 }
 
 /**
@@ -2361,22 +2546,29 @@ class TabbedPage(
  * 可以有上下拉动的动效」。所以这里在拉到头时把内容整体推开一小段（位移按 [RUBBER] 阻尼、
  * 上限 [MAX_PULL_DP]），松手弹回。可滚动区间内完全不碰，滚动仍是系统原生行为。
  *
- * ## 横滑也跟着手指走一段（到头就停住）
+ * ## 两种横向模式
  *
- * 用户 2026-12-12：「最左和最右滑动时能不能也能滑动一点，显得更加灵动」。所以横滑也做同样的
- * 跟手位移（[EDGE_RUBBER] 阻尼、上限 [MAX_EDGE_DP]）：没到切页阈值就跟着走一点、松手弹回；
- * 已经在最左 / 最右（[canSwipe] 说切不动）就一直跟到极限停住。切页那一刻把位移归零，
- * 新页的入场动画从 0 开始，看不出跳。
+ * - **有 [track]**：本控件只负责「认定这是横滑」并逐帧把位移交出去，切不切页、切到哪页由
+ *   接管者按位移和速度决定（[TabbedPage] 的轨道：拖半屏才换页）。
+ * - **没有 [track]**：老语义——位移满 [thresholdPx] 回调一次 [onSwipe]，[EDGE_RUBBER] 让它
+ *   跟着手指走一小段（[canSwipe] 说切不动时到极限就停住），松手弹回。
  */
 private class SwipeAwareScrollView(
     context: Context,
-    private val thresholdPx: Int,
+    private val thresholdPx: Int = 0,
     private val ignoreTouchIn: () -> View? = { null },
     /** 这个页面认不认横滑切页。不认的页面（[Ui.scrollPage]）不许锁手势，竖滚照旧。 */
     private val swipeable: Boolean = true,
     /** 这个方向上还有没有下一页。没有时就只做跟手回弹，不切页。 */
     private val canSwipe: (direction: Int) -> Boolean = { true },
-    private val onSwipe: (direction: Int) -> Unit,
+    /**
+     * 横向手势的接管者。给了它就**完全放手**：每帧把位移交出去、抬手把位移与速度交出去，
+     * 由它决定轨道怎么走（[TabbedPage] 用它做「拖半屏才切页」）。
+     *
+     * 不给就退回老语义：位移满 [thresholdPx] 回调一次 [onSwipe]。
+     */
+    private val track: SwipeTrack? = null,
+    private val onSwipe: (direction: Int) -> Unit = {},
 ) : ScrollView(context) {
 
     private var downX = 0f
@@ -2405,6 +2597,9 @@ private class SwipeAwareScrollView(
 
     /** 上一次 MOVE 的 x：横滑跟手位移同样按「每帧位移」累加，理由同 [lastY]。 */
     private var lastX = 0f
+
+    /** 横向甩动的测速器：只有 [track] 接管时才用（老语义只认位移、不认速度）。 */
+    private var velocity: VelocityTracker? = null
 
     /** 当前把内容横向推开了多少 px（正数 = 往右）。 */
     private var edgeOffset = 0f
@@ -2533,11 +2728,16 @@ private class SwipeAwareScrollView(
                 hijacked = false
                 horizontal = false
                 ignored = touchInIgnored(event.rawX, event.rawY)
+                if (track != null) {
+                    velocity?.recycle()
+                    velocity = VelocityTracker.obtain().also { it.addMovement(event) }
+                }
             }
 
             MotionEvent.ACTION_MOVE -> {
                 val dx = event.x - downX
                 val dy = event.y - downY
+                velocity?.addMovement(event)
                 // 横向意图一冒头就锁死整笔手势：ScrollView 只看 dy > touchSlop 就开始拖，
                 // 而切页要等 dx 走满 thresholdPx，中间那段内容就被拖着上下走了。
                 // 已经在竖拉的（pulling）不抢：拉出内容后手指横向一动不该顺带切页。
@@ -2548,14 +2748,15 @@ private class SwipeAwareScrollView(
                     cancelBelow(event)
                 }
                 if (horizontal) {
-                    if (!hijacked) {
+                    if (track != null) {
+                        // 接管：每一帧都把位移交出去，轨道跟着手指走。
+                        track.onDrag(dx)
+                    } else if (!hijacked) {
                         trackEdge(event)
                         val direction = if (dx < 0) 1 else -1
                         // 锁住之后只看横向走够没有：走够了才切页，没走够就整笔作废（不再竖滚）。
                         if (canSwipe(direction) && abs(dx) >= thresholdPx && abs(dx) >= abs(dy) * SWIPE_RATIO) {
                             hijacked = true
-                            // 切页前归零：新页的入场动画从 0 开始，不然会带着这点偏移一起淡入。
-                            setEdge(0f)
                             onSwipe(direction)
                         }
                     }
@@ -2568,16 +2769,31 @@ private class SwipeAwareScrollView(
                 if (horizontal) {
                     horizontal = false
                     hijacked = false
-                    if (edgeOffset != 0f) releaseEdge()
+                    if (track != null) {
+                        track.onRelease(event.x - downX, velocityX())
+                    } else if (edgeOffset != 0f) {
+                        releaseEdge()
+                    }
+                    velocity?.recycle()
+                    velocity = null
                     return true
                 }
                 hijacked = false
+                velocity?.recycle()
+                velocity = null
             }
         }
         // 竖拉：拦下来就别再让 ScrollView 跟着滚（到了头本来就滚不动）。
         if (!hijacked && !ignored && handlePull(event)) return true
         return super.dispatchTouchEvent(event)
     }
+
+    /** 横向甩动的速度（px/s，往左为负）。没有测速时返回 0，退回「只看位移」。 */
+    private fun velocityX(): Float =
+        velocity?.let {
+            it.computeCurrentVelocity(1000)
+            it.xVelocity
+        } ?: 0f
 
     /** 让下面的卡片和 ScrollView 当这一笔手势作废：撤销按下态、停掉已经开始的拖动。 */
     private fun cancelBelow(event: MotionEvent) {
