@@ -36,7 +36,14 @@ class GameAppsActivity : Activity() {
     private lateinit var store: SettingsStore
 
     private lateinit var emptyView: TextView
-    private lateinit var listGroup: CardGroup
+
+    /** 两栏各一个行容器：切栏只换可见性，不重建行。 */
+    private lateinit var pendingGroup: CardGroup
+    private lateinit var addedGroup: CardGroup
+
+    /** 这一栏的行还能不能用（名单 / 搜索词变了才作废）。 */
+    private var pendingStale = true
+    private var addedStale = true
 
     /** 搜索框：横滑判定要跳过它（里面横拖是在选字）。 */
     private lateinit var searchBar: View
@@ -95,8 +102,12 @@ class GameAppsActivity : Activity() {
             }
         page.content.addView(emptyView)
 
-        listGroup = CardGroup(this)
-        page.content.addView(listGroup)
+        // 两栏各一个行容器：切栏时只换可见性 —— 每切一次重建两百行正是「卡一下」的来源。
+        pendingGroup = CardGroup(this)
+        addedGroup = CardGroup(this)
+        addedGroup.visibility = View.GONE
+        page.content.addView(pendingGroup)
+        page.content.addView(addedGroup)
         return page
     }
 
@@ -180,31 +191,48 @@ class GameAppsActivity : Activity() {
         }
     }
 
+    /**
+     * 数据变了（读列表完 / 搜索词 / 名单）：两栏的旧行一起作废，屏幕上这一栏立刻重画，
+     * 另一栏等切过去再画（见 [show]）。
+     */
     private fun render() {
-        // 名单只读一次：搜索框每敲一个字都会进来，别让 68 个应用各读两遍 prefs。
+        pendingStale = true
+        addedStale = true
+        show(showAdded)
+    }
+
+    /**
+     * 把某一栏摆到屏幕上。
+     *
+     * 行只在作废时才重建：切栏是高频操作，每次重拼两百行（Switch、图标、圆角底）要上百毫秒，
+     * 底栏那颗药丸的弹性反馈跟着一起丢帧（用户：「两个 tab 切换卡一下跟掉帧一样」）。
+     */
+    private fun show(added: Boolean) {
+        // 名单只读一次：搜索框每敲一个字都会进来，别让每个应用各读两遍 prefs。
         val addedSet = store.gameAppsAdded
         val excludedSet = store.gameAppsExcluded
-        val inTab = apps.filter { gameOf(it, addedSet, excludedSet) == showAdded }
+        val inTab = apps.filter { gameOf(it, addedSet, excludedSet) == added }
+        val key = keyword.trim()
         val visible =
-            if (keyword.isBlank()) inTab
-            else {
-                val key = keyword.trim()
-                inTab.filter {
-                    it.label.contains(key, ignoreCase = true) ||
-                        it.packageName.contains(key, ignoreCase = true)
-                }
-            }
+            if (key.isEmpty()) inTab
+            else inTab.filter { it.label.contains(key, true) || it.packageName.contains(key, true) }
         updateTabs(addedSet, excludedSet)
+        if (if (added) addedStale else pendingStale) {
+            val group = if (added) addedGroup else pendingGroup
+            group.setRows(visible.map { appRow(it) })
+            if (added) addedStale = false else pendingStale = false
+        }
+        (if (added) pendingGroup else addedGroup).visibility = View.GONE
+        (if (added) addedGroup else pendingGroup).visibility = View.VISIBLE
         emptyView.visibility = if (visible.isEmpty()) View.VISIBLE else View.GONE
         emptyView.text =
             when {
                 !loaded -> "正在读取应用列表…"
                 apps.isEmpty() -> "还没有读到应用。"
-                keyword.isNotBlank() -> "没有匹配的应用。"
-                showAdded -> "还没有已添加的应用。"
+                key.isNotEmpty() -> "没有匹配的应用。"
+                added -> "还没有已添加的应用。"
                 else -> "所有应用都算游戏了。"
             }
-        listGroup.setRows(visible.map { appRow(it) })
     }
 
     private fun gameOf(app: GameApp, added: Set<String>, excluded: Set<String>): Boolean =
@@ -227,7 +255,7 @@ class GameAppsActivity : Activity() {
         val target = index == 1
         if (showAdded == target) return
         showAdded = target
-        render()
+        show(target)
         page.scrollToTop()
     }
 
@@ -263,6 +291,9 @@ class GameAppsActivity : Activity() {
                     runCatching { GameGuard.invalidate(this@GameAppsActivity) }
                     detail?.text = systemGameDetail(app)
                     updateTabs(store.gameAppsAdded, store.gameAppsExcluded)
+                    // 这一行留在脚下不跳走（老规矩），但两栏的归类都变了：等切栏时再重画。
+                    pendingStale = true
+                    addedStale = true
                 }
             }
         row.addView(toggle)

@@ -7,12 +7,25 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
+import android.os.SystemClock
 import android.util.TypedValue
+import android.view.Choreographer
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -21,6 +34,7 @@ import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,7 +46,12 @@ import kotlin.math.abs
 import kotlin.math.min
 
 /**
- * 统一的设计语言 —— **Material Design 3**（在本项目里手写实现）。
+ * 统一的设计语言 —— **ColorOS 17 观感**（在本项目里手写实现）。
+ *
+ * 2026-12-12 从 Material 3 口径改成 ColorOS 17（用户：「页面能不能用 coloros17 的风格」）：
+ * **全局一套大圆角**（[SHAPE_MEDIUM] 20dp）、卡片/浮岛一圈**光感细描边**（[COLOR_GLASS_EDGE]）、
+ * 底栏改成**浮岛胶囊**（见 [TabStrip]）、按压泛光用**主色**（[rippleOver]）、选中药丸带弹性。
+ * 下面 M3 的 color roles / type scale 仍然沿用（ColorOS 也是按角色分色）。
  *
  * ## 为什么是手写
  *
@@ -132,6 +151,18 @@ object Ui {
         val stateLayer: Int,
         val accentSoft: Int,
         val textWeak: Int,
+        /** 卡片 / 浮岛那圈「光感描边」（ColorOS 17 的哑光细边）。 */
+        val glassEdge: Int,
+        /** 玻璃浮岛的**半透明底色**：能透出下面滚过的内容，才叫液态玻璃。 */
+        val glassFill: Int,
+        /** 玻璃顶缘的一层反光渐变（上亮下透）。 */
+        val glassHighlight: Int,
+        /** 卡片填充：**半透明白**，透出底下的页面光晕才叫「通透」；纯白是不透明的贴纸。 */
+        val cardFill: Int,
+        /** 卡片顶缘高光（上亮下透，同浮岛那层反光）。 */
+        val cardGloss: Int,
+        /** 页面背景上那两团极淡的主色光晕。 */
+        val aurora: Int,
     )
 
     /**
@@ -150,7 +181,7 @@ object Ui {
             surface = 0xFFF5F6F8.toInt(),
             surfaceContainer = 0xFFFFFFFF.toInt(),
             onSurface = 0xFF1A1A1A.toInt(),
-            onSurfaceVariant = 0xFF8A8A8A.toInt(),
+            onSurfaceVariant = 0xFF737373.toInt(),
             outline = 0xFFD8DDE2.toInt(),
             outlineVariant = 0x0F000000,
             error = 0xFFBA1A1A.toInt(),
@@ -159,6 +190,12 @@ object Ui {
             stateLayer = 0x1F1A1A1A,
             accentSoft = 0x1F1D9E75,
             textWeak = 0xFFB0B0B0.toInt(),
+            glassEdge = 0x14000000,
+            glassFill = 0xB8FFFFFF.toInt(),
+            glassHighlight = 0x59FFFFFF,
+            cardFill = 0xD9FFFFFF.toInt(),
+            cardGloss = 0x59FFFFFF,
+            aurora = 0x1F1D9E75,
         )
 
     /**
@@ -191,6 +228,12 @@ object Ui {
             stateLayer = 0x1FFFFFFF,
             accentSoft = 0x334FD8AC,
             textWeak = 0xFF6E7473.toInt(),
+            glassEdge = 0x1FFFFFFF,
+            glassFill = 0xD91A1E1D.toInt(),
+            glassHighlight = 0x14FFFFFF,
+            cardFill = 0xE61A1E1D.toInt(),
+            cardGloss = 0x14FFFFFF,
+            aurora = 0x2E4FD8AC,
         )
 
     /** 当前生效的配色，由 [attach] 写入。 */
@@ -323,6 +366,24 @@ object Ui {
     /** state layer 覆盖色：onSurface 的 12%（深色下是白色 12%）。 */
     internal val STATE_LAYER: Int get() = theme.stateLayer
 
+    /** 卡片与浮岛外那圈细描边（ColorOS 17 的光感边：浅色 8% 黑、深色 12% 白）。 */
+    val COLOR_GLASS_EDGE: Int get() = theme.glassEdge
+
+    /** 玻璃浮岛的半透明底（白 72% / 深色 85%）。 */
+    internal val COLOR_GLASS_FILL: Int get() = theme.glassFill
+
+    /** 玻璃顶缘反光渐变。 */
+    internal val COLOR_GLASS_HIGHLIGHT: Int get() = theme.glassHighlight
+
+    /** 卡片填充（半透明白 / 深色近不透明亮一档），见 [Palette.cardFill]。 */
+    internal val COLOR_CARD_FILL: Int get() = theme.cardFill
+
+    /** 卡片顶缘高光。 */
+    internal val COLOR_CARD_GLOSS: Int get() = theme.cardGloss
+
+    /** 页面背景上的淡彩光晕。 */
+    internal val COLOR_AURORA: Int get() = theme.aurora
+
     // 兼容旧调用点：语义等价于新角色，保留别名免得一次改散。
     val COLOR_PAGE_BG: Int get() = COLOR_SURFACE
     val COLOR_CARD: Int get() = COLOR_SURFACE_CONTAINER
@@ -334,19 +395,19 @@ object Ui {
     val COLOR_DANGER: Int get() = COLOR_ERROR
     val COLOR_DIVIDER: Int get() = COLOR_OUTLINE_VARIANT
 
-    // ---- Material 3 shape scale ----
+    // ---- 形状尺度（ColorOS 17 口径：全系统一套曲率，比 M3 大一档） ----
 
-    const val SHAPE_XS = 4
-    const val SHAPE_SMALL = 8
-    const val SHAPE_MEDIUM = 12
-    const val SHAPE_LARGE = 16
-    const val SHAPE_XL = 28
+    const val SHAPE_XS = 6
+    const val SHAPE_SMALL = 10
+    const val SHAPE_MEDIUM = 20
+    const val SHAPE_LARGE = 24
+    const val SHAPE_XL = 30
 
-    /** 卡片与容器用 medium（12dp）；这是 M3 给 card / list 容器的档位。 */
+    /** 卡片与容器用 medium（20dp）：ColorOS 17 的卡片曲率，全 App 统一这一个值。 */
     const val RADIUS_CARD = SHAPE_MEDIUM
 
-    /** 单张独立容器（搜索框、日志框）用 large（16dp）。 */
-    const val RADIUS_ROW = SHAPE_LARGE
+    /** 单张独立容器（搜索框、日志框）也走同一曲率——C17 的「全局统一圆角」。 */
+    const val RADIUS_ROW = SHAPE_MEDIUM
 
     /** 触发左右滑动切页所需的最小横向位移（dp）。太小会和「点一下」抢。 */
     const val SWIPE_MIN_DP = 56
@@ -368,6 +429,11 @@ object Ui {
 
     /** 区块标题的上方留白。 */
     const val SPACE_SECTION_TOP = 30
+
+    /** 按钮按下的缩量、时长与回弹幅度（ColorOS 17 的柔性反馈）。 */
+    private const val PRESS_SCALE = 0.97f
+    private const val PRESS_MS = 90L
+    private const val PRESS_OVERSHOOT = 1.2f
 
     /**
      * 不可用项的透明度（M3 的 disabled 标准值）。
@@ -402,15 +468,26 @@ object Ui {
     internal fun sp(context: Context, designSp: Float): Float =
         designSp / BASE_SHORT_EDGE_DP * shortEdge(context)
 
-    /** M3 的标题一律用 Medium 字重（不是 Bold）。 */
+    /**
+     * 标题 / 强调用的字重。
+     *
+     * **不用 `Typeface.BOLD`**：系统字体（ColorOS 是 OPPO Sans）没有真正的中文 bold face，
+     * `DEFAULT_BOLD` 是**合成加粗**——笔画糊成一坨、字宽还会变，和官方那种干净的中等字重
+     * 完全不是一回事。`sans-serif-medium` 在 OPPO 设备上解析到 OPPO Sans Medium，其它 ROM
+     * 上也有对应的中等字重，跨设备都不会掉成假粗。
+     */
     internal val mediumTypeface: Typeface by lazy {
         Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
+    /** 正文用的常规字重：显式点名 sans-serif，别让个别 ROM 的默认族落到细体上。 */
+    internal val regularTypeface: Typeface by lazy {
+        Typeface.create("sans-serif", Typeface.NORMAL)
+    }
+
     private fun TextView.m3(context: Context, designSp: Float, weight: Int = Typeface.NORMAL) {
         setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(context, designSp))
-        if (weight == Typeface.NORMAL) return
-        typeface = if (weight >= Typeface.BOLD) Typeface.DEFAULT_BOLD else mediumTypeface
+        typeface = if (weight >= Typeface.BOLD) mediumTypeface else regularTypeface
     }
 
     /**
@@ -423,16 +500,27 @@ object Ui {
     ): Drawable {
         val content = build()
         val mask = build()
-        return RippleDrawable(ColorStateList.valueOf(STATE_LAYER), content, mask)
+        // 按下的泛光用**主色**而不是黑 12%：ColorOS 17 的「弥散光」是主色光，
+        // 黑雾在浅色卡上只会显脏。
+        return RippleDrawable(ColorStateList.valueOf(COLOR_ACCENT_SOFT), content, mask)
     }
 
     // ---- 页面骨架 ----
 
-    /** 页面根容器：surface 底 + M3 的 16dp 左右边距。 */
+    /**
+     * 页面背景：surface 底 + 两团**极淡的主色光晕**。
+     *
+     * 纯色底 + 不透明白卡 = 一堆硬边色块，这是「不通透」的根。ColorOS 17 的页面是有光的：
+     * 左上角一片淡彩、右下角一片更淡的，卡片半透明时才透得出来层次。
+     */
+    fun pageBackdrop(context: Context): Drawable = AuroraDrawable(COLOR_SURFACE, COLOR_AURORA)
+
+    /** 页面根容器：**透明**（底色由 [scrollPage] 的 Aurora 铺）+ M3 的 16dp 左右边距。 */
     fun pageRoot(context: Context): LinearLayout =
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(COLOR_SURFACE)
+            // 自己刷不透明底色会把外层的 Aurora 整片盖掉，光晕就白做了。
+            setBackgroundColor(Color.TRANSPARENT)
             setPadding(dp(context, 16), dp(context, 6), dp(context, 16), dp(context, 44))
         }
 
@@ -447,8 +535,14 @@ object Ui {
      * 观感就是「组件没贴边」——用户直接否掉了。大屏要的是**用满**这块屏，不是把它裁成手机。
      */
     fun scrollPage(context: Context, content: View): ScrollView =
-        SwipeAwareScrollView(context, dp(context, SWIPE_MIN_DP), { null }) {}.apply {
-            setBackgroundColor(COLOR_SURFACE)
+        SwipeAwareScrollView(
+            context,
+            dp(context, SWIPE_MIN_DP),
+            ignoreTouchIn = { null },
+            swipeable = false,
+            onSwipe = {},
+        ).apply {
+            background = pageBackdrop(context)
             isFillViewport = true
             addView(content)
         }
@@ -465,15 +559,20 @@ object Ui {
         ignoreTouchIn: View? = null,
         onSwipe: (direction: Int) -> Unit,
     ): ScrollView =
-        SwipeAwareScrollView(context, dp(context, SWIPE_MIN_DP), { ignoreTouchIn }, onSwipe).apply {
-            setBackgroundColor(COLOR_SURFACE)
+        SwipeAwareScrollView(
+            context,
+            dp(context, SWIPE_MIN_DP),
+            ignoreTouchIn = { ignoreTouchIn },
+            onSwipe = onSwipe,
+        ).apply {
+            background = pageBackdrop(context)
             isFillViewport = true
             addView(content)
         }
 
     // ---- Typography（M3 type scale） ----
 
-    /** `headlineSmall`：页面大标题，24sp / Medium。 */
+    /** 页面大标题：**24sp / Medium**（官方 ColorOS 的大标题不大、也不假粗）。 */
     fun title(context: Context, text: String): TextView =
         TextView(context).apply {
             this.text = text
@@ -527,7 +626,7 @@ object Ui {
     fun hint(context: Context, text: String): TextView =
         TextView(context).apply {
             this.text = boldSpans(text)
-            m3(context, 11.5f)
+            m3(context, 12.5f)
             setTextColor(COLOR_ON_SURFACE_VARIANT)
             setPadding(dp(context, 4), dp(context, 8), dp(context, 4), dp(context, 2))
             setLineSpacing(dpF(context, 3f).toFloat(), 1f)
@@ -580,6 +679,34 @@ object Ui {
     // ---- 容器 ----
 
     /**
+     * 卡片材质：**半透明填充 + 顶缘反光 + 光感描边**。
+     *
+     * 填充故意不做到 100% 白：底下 [AuroraDrawable] 的淡彩光晕要透出来，卡片才像一片玻璃
+     * 而不是一张白纸——这就是用户说的「通透」。[withEdge] 给 [CardGroup] 用：它把描边画在
+     * `foreground`（压在所有行之上），底上再描一圈会变成 2dp 的双线。
+     */
+    fun cardShape(
+        context: Context,
+        radiusDp: Int = RADIUS_CARD,
+        withEdge: Boolean = true,
+    ): Drawable =
+        RoundSurfaceDrawable(
+            radius = dp(context, radiusDp).toFloat(),
+            fill = COLOR_CARD_FILL,
+            gloss = COLOR_CARD_GLOSS,
+            edge = if (withEdge) COLOR_GLASS_EDGE else Color.TRANSPARENT,
+            edgeWidth = if (withEdge) dp(context, 1).toFloat().coerceAtLeast(1f) else 0f,
+        )
+
+    /** 只要那圈描边、不要填充：给 [CardGroup] 这类自己刷子 View 底色的容器用。 */
+    internal fun cardEdge(context: Context, radiusDp: Int = RADIUS_CARD): GradientDrawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(context, radiusDp).toFloat()
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(context, 1), COLOR_GLASS_EDGE)
+        }
+
+    /**
      * 单张独立容器（不分组时用）。
      *
      * 需要放**多行**时请用 [CardGroup]——两行各自建一张卡贴在一起就会踩到类注释里的铁律。
@@ -588,11 +715,11 @@ object Ui {
         LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(context, ROW_PADDING_H), dp(context, 12), dp(context, ROW_PADDING_H), dp(context, 12))
-            background =
-                GradientDrawable().apply {
-                    cornerRadius = dp(context, RADIUS_CARD).toFloat()
-                    setColor(COLOR_SURFACE_CONTAINER)
-                }
+            background = cardShape(context)
+            if (!isDark) {
+                elevation = dp(context, 2).toFloat()
+                outlineSpotShadowColor = 0x14000000
+            }
         }
 
     /** 组内某行的底色：首行圆上方两角、末行圆下方两角、其它行直角。 */
@@ -612,7 +739,7 @@ object Ui {
         }
     }
 
-    /** 给组内某行刷底色，并带上 M3 状态层。 */
+    /** 给组内某行刷水波纹（底色由整组提供，行只负责按压反馈）。 */
     internal fun applyRowBackground(
         context: Context,
         view: View,
@@ -620,11 +747,16 @@ object Ui {
         bottomRounded: Boolean,
         clickable: Boolean,
     ) {
+        // mask 必须是**不透明**的形状，否则波纹根本画不出来；content 传 null 表示行本身透明。
         view.background =
             if (clickable) {
-                rippleOver { rowShape(context, topRounded, bottomRounded) }
+                RippleDrawable(
+                    ColorStateList.valueOf(COLOR_ACCENT_SOFT),
+                    null,
+                    rowShape(context, topRounded, bottomRounded),
+                )
             } else {
-                rowShape(context, topRounded, bottomRounded)
+                null
             }
     }
 
@@ -673,7 +805,8 @@ object Ui {
     fun rowTitle(context: Context, text: String): TextView =
         TextView(context).apply {
             this.text = text
-            m3(context, 14f)
+            // 官方 ColorOS 的列表主文就是 16sp / 常规字重：14sp 会显得整页「缩」了一档。
+            m3(context, 16f)
             setTextColor(COLOR_ON_SURFACE)
         }
 
@@ -688,7 +821,7 @@ object Ui {
     fun rowDetail(context: Context, text: String): TextView =
         TextView(context).apply {
             this.text = boldSpans(text)
-            m3(context, 11.5f)
+            m3(context, 13f)
             setTextColor(COLOR_ON_SURFACE_VARIANT)
             setPadding(0, dpF(context, 3f), 0, 0)
         }
@@ -896,6 +1029,21 @@ object Ui {
                 )
             isClickable = true
             setOnClickListener { onClick() }
+            // C17 的柔性反馈：按下缩一点、松手带一点点回弹（返回 false，点击照旧由 OnClickListener 接）。
+            setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN ->
+                        view.animate().scaleX(PRESS_SCALE).scaleY(PRESS_SCALE).setDuration(PRESS_MS).start()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                        view.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(PRESS_MS * 2)
+                            .setInterpolator(OvershootInterpolator(PRESS_OVERSHOOT))
+                            .start()
+                }
+                false
+            }
         }
 
     /**
@@ -1115,6 +1263,17 @@ class CardGroup(context: Context) : LinearLayout(context) {
 
     init {
         orientation = VERTICAL
+        // 整组**一张卡**：底色 + 顶缘反光由组自己画。每行各刷一层半透明填充会在组内叠出
+        // 深浅不一的接缝（叠两层也变浑），所以行只负责水波纹。
+        background = Ui.cardShape(context, withEdge = false)
+        // 组外一圈光感描边：画在子 View **之上**。行底自己不能带描边——每行都描一圈，
+        // 组内就会冒出一堆横线（用户两轮否掉过的那个观感）。
+        foreground = Ui.cardEdge(context)
+        // 连阴影都没有的话，半透明卡只是「一块磨砂塑料」；2dp 足够看出厚度，又不至于脏。
+        if (!Ui.isDark) {
+            elevation = Ui.dp(context, 2).toFloat()
+            outlineSpotShadowColor = 0x14000000
+        }
     }
 
     /** 追加一行。 */
@@ -1191,16 +1350,17 @@ class TabItem(val title: String, val iconRes: Int)
  *
  * | 部位 | 规则 |
  * | --- | --- |
- * | 位置 | **贴屏幕底部**；上方一条 **1dp** outline 分隔线把它和内容分开 |
- * | 布局 | 横向**等宽平分**（不用自适应宽，否则切换时标签会左右跳）；每格整格可点 |
+ * | 位置 | **浮在内容之上**（[TabbedPage] 的 FrameLayout 叠层）：卡片从玻璃下面滚过去 |
+ * | 材质 | **液态玻璃**：白 72% 半透明底 + 顶缘反光渐变 + 1dp 光感描边 + 投影 |
+ * | 布局 | 每格一个**最小宽**（[CELL_MIN_W_DP]），岛宽 = 格数 × 格宽；**不等分屏宽** |
  * | 格内 | **图标在上、文字在下**（[ICON_DP] / [LABEL_SP]），整格垂直居中 |
- * | 高度 | 竖屏整条约 **64dp**（手机）；横屏再乘 [COMPACT_SCALE] 收一档 |
- * | 选中 | `primaryContainer` 药丸底**只裹住图标** + `onPrimaryContainer` 图文 + medium 字重 |
- * | 未选 | 无底，`onSurfaceVariant` 图文 |
- * | 按压 | 水波纹同样是那颗药丸的范围，不铺满整格 |
+ * | 高度 | 竖屏整条约 **48dp**（手机）；横屏再乘 [COMPACT_SCALE] 收一档 |
+ * | 选中 | **只换色不画底**：图标 + 文字 `primary`（欢太那套液态玻璃的写法） |
+ * | 未选 | `onSurfaceVariant` 图文 |
+ * | 按压 | 水波纹是药丸范围（比整格小一圈，不铺满，免得像「点出了个灰方块」） |
  *
- * 药丸用 [Ui.COLOR_PRIMARY_CONTAINER] 是为了和全应用其它「选中 / 强调」的地方同一个口径
- * （见 [Ui.pill]、[Ui.smallAction]），不另开一套配色。
+ * 药丸用 [Ui.COLOR_PRIMARY] 实心是「选中」在 C17 里的重量：浅绿容器色压在白岛上太淡，
+ * 读起来像一块贴上去的脏色；实心主色 + `onPrimary` 图标才立得住。
  *
  * ## 药丸为什么只包图标，不包整格
  *
@@ -1254,9 +1414,6 @@ class TabStrip(
             orientation = HORIZONTAL
         }
 
-    /** 当前高亮项；`-1` = 还没选过。 */
-    private var selected = -1
-
     /**
      * 横屏时整套尺寸的收缩系数，见 [COMPACT_SCALE]。
      *
@@ -1270,13 +1427,56 @@ class TabStrip(
             1f
         }
 
+    /** 玻璃底子：画在岛的 background 上，尺寸跟着岛走（不会反过来把岛撑大）。 */
+    private val glass = GlassDrawable(context)
+
+    /**
+     * 浮岛：整条底栏浮在页面上的一块圆角胶囊（ColorOS 17 的浮岛式导航）。
+     *
+     * 底子由 [glass] 画（模糊的内容 + 半透明白 + 顶缘反光），描边画在 `foreground`——否则
+     * 会被玻璃盖住，圆角边缘糊成一片。圆角靠 `clipToOutline` 裁。
+     *
+     * ⚠️ 必须声明在 [compactScale] **之后**：[island] 的阴影、描边走 [dp]，早读会拿到 0。
+     */
+    private val island =
+        LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = glass
+            foreground = islandEdge()
+            clipToOutline = true
+            // 浮岛靠阴影浮起来：压在小弯的投影上才有厚度。
+            elevation = dp(ISLAND_SHADOW_DP).toFloat()
+        }
+
+    /** 1dp 光感描边。画在 `foreground`：否则会被底层玻璃盖住，圆角边缘糊成一片。 */
+    private fun islandEdge(): Drawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(ISLAND_RADIUS_DP).toFloat()
+            setColor(Color.TRANSPARENT)
+            setStroke(dp(1).coerceAtLeast(1), Ui.COLOR_GLASS_EDGE)
+        }
+
+    /** 当前高亮项；`-1` = 还没选过。 */
+    private var selected = -1
+
     init {
         orientation = VERTICAL
+        // 自适应宽度：窄岛居中（2 格像官方日历那样一颗小胶囊），格数多到装不下才退化成通栏等分。
+        gravity = Gravity.CENTER_HORIZONTAL
+        val usable =
+            resources.displayMetrics.widthPixels -
+                dp(ISLAND_MARGIN_H_DP) * 2 - dp(ISLAND_PAD_H_DP) * 2
+        val cellMin = dp(CELL_MIN_W_DP)
+        val fits = tabs.size * cellMin <= usable
 
-        // 分隔线在上：底栏贴着屏底，靠这条线把「导航」和「内容」分开。
+        island.setPadding(dp(ISLAND_PAD_H_DP), dp(ISLAND_PAD_V_DP), dp(ISLAND_PAD_H_DP), dp(ISLAND_PAD_V_DP))
+        glass.host = island
         addView(
-            View(context).apply { setBackgroundColor(Ui.COLOR_OUTLINE) },
-            LayoutParams(LayoutParams.MATCH_PARENT, Ui.dp(context, 1)),
+            island,
+            LayoutParams(if (fits) LayoutParams.WRAP_CONTENT else LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                marginStart = dp(ISLAND_MARGIN_H_DP)
+                marginEnd = dp(ISLAND_MARGIN_H_DP)
+            },
         )
 
         tabs.forEachIndexed { index, item ->
@@ -1309,6 +1509,7 @@ class TabStrip(
                 LinearLayout(context).apply {
                     orientation = VERTICAL
                     gravity = Gravity.CENTER_HORIZONTAL
+                    if (fits) minimumWidth = cellMin
                     setPadding(dp(CELL_PAD_H), dp(CELL_PAD_V), dp(CELL_PAD_H), dp(CELL_PAD_V))
                     addView(pill, LayoutParams(dp(PILL_WIDTH_DP), dp(PILL_HEIGHT_DP)))
                     addView(
@@ -1317,23 +1518,38 @@ class TabStrip(
                             topMargin = dp(LABEL_GAP_DP)
                         },
                     )
-                    // 触摸区是**整格**；水波纹的可视范围就是那颗药丸（见类注释）。
+                    // 触摸区是**整格**；水波纹的可视范围是药丸（见类注释）。
                     isClickable = true
                     setOnClickListener {
                         select(index)
                         onSelect(index)
                     }
                 }
-            // 等宽：weight = 1、宽 = 0。
-            row.addView(cell, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+            // 装得下就按「最小宽 × 格数」定宽（内容更宽时自然被文字撑开），否则等分铺满。
+            row.addView(
+                cell,
+                if (fits) {
+                    LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
+                } else {
+                    LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
             labels += label
             icons += icon
             pills += pill
         }
-        addView(row)
+        island.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         applyBottomGap()
         select(0)
     }
+
+    /** 把玻璃的数据源（页面里的滚动区）接上。 */
+    fun bindGlassSource(view: View) {
+        glass.bind(view)
+    }
+
+    /** 滚动 / 切页 / 尺寸变化后重抓一次玻璃后面的内容（内部节流）。 */
+    fun refreshGlass() = glass.refresh()
 
     /**
      * 底栏跟屏幕底边之间留出距离。
@@ -1447,20 +1663,19 @@ class TabStrip(
      * ColorOS 上 `systemBottom = 0`，走 [SLACK_FALLBACK_DP]。
      */
     private fun setGap(systemBottom: Int) {
-        val slack = dp(if (systemBottom > 0) SLACK_DP else SLACK_FALLBACK_DP)
-        val top = slack / 2
-        val bottom = slack / 2
+        val top = dp(ISLAND_TOP_DP)
+        val bottom = dp(ISLAND_BOTTOM_DP)
         val ownPad = ownBottomPadding(systemBottom)
         // 刻意绕开 DebugLog 的开关直接写 logcat：**窗口 inset 是排版前提**，以后凡是
         // 「底栏位置不对 / 被手势条压住」，第一件事都是看这一行。它只在 attach 与 inset
         // 变化时打，不会刷屏（旋转、切导航方式、弹键盘才各来一次）。
-        android.util.Log.i(TAG, "TAB_INSET system=$systemBottom slackPx=$slack ownPad=$ownPad")
-        (row.layoutParams as? LayoutParams)?.let {
+        android.util.Log.i(TAG, "TAB_INSET system=$systemBottom islandGap=$top/$bottom ownPad=$ownPad")
+        (island.layoutParams as? LayoutParams)?.let {
             // 值没变就别 requestLayout：本方法会在 onLayout 里被再调一次，无条件重排会打架。
             if (it.topMargin != top || it.bottomMargin != bottom) {
                 it.topMargin = top
                 it.bottomMargin = bottom
-                row.requestLayout()
+                island.requestLayout()
             }
         }
         // setPadding 传相同值时自身就不会触发重排，可以放心重复调。
@@ -1500,11 +1715,20 @@ class TabStrip(
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
         super.onLayout(changed, left, top, right, bottom)
         setGap(windowBottomInset())
+        // 尺寸 / 位置变了，玻璃背后那块内容也跟着变（首次布局、旋转、切导航方式）。
+        glass.refresh()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         post { applyBottomGap() }
+        // 玻璃抓帧的每帧巡航：只在挂到窗口上来回开，避免页面不可见时还在空转。
+        glass.start()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        glass.stop()
     }
 
     /** 把高亮挪到第 [index] 个 tab。重复调用同一个下标是空操作。 */
@@ -1513,27 +1737,47 @@ class TabStrip(
         selected = index
         labels.forEachIndexed { i, label ->
             val active = i == index
-            val color = if (active) Ui.COLOR_ON_PRIMARY_CONTAINER else Ui.COLOR_ON_SURFACE_VARIANT
-            label.setTextColor(color)
-            label.typeface = if (active) Ui.mediumTypeface else Typeface.DEFAULT
-            // 图标用 ColorFilter 上色，和文字同步——矢量图本身是纯黑的单色画法。
-            icons[i].setColorFilter(color)
+            val ink = if (active) Ui.COLOR_PRIMARY else Ui.COLOR_ON_SURFACE_VARIANT
+            label.setTextColor(ink)
+            // 玻璃岛上不再画药丸（欢太那套液态玻璃就是「不画底、只换色」）：一颗实心绿药丸
+            // 会把半透明的玻璃盖死，看着像贴上去的贴纸。
+            icons[i].setColorFilter(ink)
             // 每次重建而不是改现成的 drawable：drawable 可能被系统共享 / 缓存，直接 mutate
             // 改色在个别 ROM 上会串到别的 View 上。
-            pills[i].background = tabBackground(active)
+            pills[i].background = tabBackground()
+            bounce(pills[i], active)
         }
+    }
+
+    /** 药丸的柔性反馈：选中时从略小弹到原大（C17 那种 duang 一下），取消时直接归位。 */
+    private fun bounce(pill: View, active: Boolean) {
+        pill.animate().cancel()
+        if (!active) {
+            pill.scaleX = 1f
+            pill.scaleY = 1f
+            return
+        }
+        pill.scaleX = BOUNCE_FROM
+        pill.scaleY = BOUNCE_FROM
+        pill.animate()
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(BOUNCE_MS)
+            .setInterpolator(OvershootInterpolator(BOUNCE_OVERSHOOT))
+            .start()
     }
 
     /** 改一格的文字（例如「未添加 93」里的数字）。高亮与图标不受影响。 */
     fun setTitle(index: Int, title: String) {
-        labels.getOrNull(index)?.text = title
+        // 文案没变就别碰：setText 会 requestLayout，切栏时整条岛重排一次，看着像抖了一下。
+        labels.getOrNull(index)?.let { if (it.text?.toString() != title) it.text = title }
     }
 
-    /** 一格的背景：内容层 = 选中药丸（未选全透明），遮罩层 = 同一形状的不透明药丸。 */
-    private fun tabBackground(active: Boolean): Drawable =
+    /** 一格的背景：内容层永远透明（选中也不画底），遮罩层是同一形状的水波纹药丸。 */
+    private fun tabBackground(): Drawable =
         RippleDrawable(
-            ColorStateList.valueOf(Ui.STATE_LAYER),
-            pillShape(if (active) Ui.COLOR_PRIMARY_CONTAINER else Color.TRANSPARENT),
+            ColorStateList.valueOf(Ui.COLOR_ACCENT_SOFT),
+            pillShape(Color.TRANSPARENT),
             pillShape(Color.BLACK),
         )
 
@@ -1571,30 +1815,42 @@ class TabStrip(
         const val COMPACT_SCALE = 0.82f
 
         /**
-         * 内容上下**合计**的呼吸量（一半在上、一半在下）。**系统报得出底栏高度时**用这一档。
+         * 浮岛：左右留边、上下离内容与屏幕底的距离（dp）。
          *
-         * 28 → 14 → 8 → **18**：中间那两轮是在「重复让位」的 bug 上做补偿 —— 底栏被系统栏
-         * 白顶了 60px，只好拼命压留白，结果上留白只剩 4dp、内容贴着分割线（用户 2026-10-09：
-         * 「**离上面分割线太紧了**」）。让位修好（见 [setGap] / [ownBottomPadding]）之后，
-         * 留白回到正常值：上下各 9dp，底栏反而比出 bug 时更矮。
+         * 浮着就不能再靠「让位后视觉居中」那套（旧的 SLACK_* 已删）——岛的边界自己就是
+         * 视觉边界，只要四边留白看着均等即可。底部那 12dp 就是它不贴屏底的全部来源，
+         * 系统栏那一段照旧由 [ownBottomPadding] 补（ColorOS inset 全 0 时就是 12dp）。
          */
-        const val SLACK_DP = 18
+        const val ISLAND_MARGIN_H_DP = 24
+        const val ISLAND_TOP_DP = 10
+        const val ISLAND_BOTTOM_DP = 30
 
-        /**
-         * 系统**报不出**底栏高度时的兜底呼吸量（36 → 18 → 12 → **14**，理由同上）。
-         *
-         * `targetSdk 37` 下窗口本来就画到系统栏底下，正常该由 inset 把这一段让出来；但 inset
-         * 也可能在传递途中被别处消费掉、到这一层已经是 0（本机实测三个来源全是 0）。那时如果
-         * 一点都不留，底栏就贴住屏幕底、被手势条压着。
-         */
-        const val SLACK_FALLBACK_DP = 14
+        /** 浮岛曲率（dp）= 岛高的一半，两端正好半圆。 */
+        const val ISLAND_RADIUS_DP = 30
+
+        /** 浮岛内左右留白（dp）：药丸别贴着胶囊两端。 */
+        const val ISLAND_PAD_H_DP = 6
+
+        /** 浮岛内上下留白（dp）：别让图标/文字贴着岛的上下边。 */
+        const val ISLAND_PAD_V_DP = 4
+
+        /** 浮岛投影（dp）。没有它就只是「一块圆角白布」，浮不起来。 */
+        const val ISLAND_SHADOW_DP = 8
+
+        /** 每格最小宽（dp）：岛宽 = 格数 × 它 + 留白。2 格窄胶囊、5 格才会铺满。 */
+        const val CELL_MIN_W_DP = 92
+
+        /** 选中药丸的弹一下：起始缩放、时长、回弹幅度。 */
+        const val BOUNCE_FROM = 0.84f
+        const val BOUNCE_MS = 320L
+        const val BOUNCE_OVERSHOOT = 1.4f
 
         /** 图标边长；药丸比它大一圈，正好是 M3 indicator 的观感。 */
         const val ICON_DP = 22
 
         /** 选中药丸（也就是 M3 的 indicator）的尺寸。 */
         const val PILL_WIDTH_DP = 52
-        const val PILL_HEIGHT_DP = 26
+        const val PILL_HEIGHT_DP = 28
 
         /** 图标与文字之间那一线空隙。 */
         const val LABEL_GAP_DP = 2
@@ -1603,13 +1859,326 @@ class TabStrip(
         const val LABEL_SP = 11f
 
         /** 格子的内边距：横向撑开触摸区，纵向只留一点点——底栏的高度主要不该喂给这里。 */
-        const val CELL_PAD_H = 4
+        const val CELL_PAD_H = 6
 
-        /** 纵向内边距，5 → 3：这一项直接乘二进底栏高度，是除留白外唯一能省的。 */
-        const val CELL_PAD_V = 3
+        /** 纵向内边距。和其它几项一起把岛撑到约 60dp（官方日历那一档）。 */
+        const val CELL_PAD_V = 4
 
         /** logcat 标签，与 [DebugLog] 用同一个，便于一条 `-s` 全捞出来。 */
         const val TAG = "FlymeFreeformNoRoot"
+    }
+}
+
+/**
+ * 页面底色 + 两团极淡的主色光晕。
+ *
+ * 纯色底 = 一股死色块，这是「不通透」的总根源。ColorOS 17 的页面是有光的：左上角一片淡彩、
+ * 右下角一片更淡的回收光，半透明卡片压上去才透得出「底下有东西」。
+ *
+ * 光固定在**视口**（不随内容滚动），像一扇窗而不是一张纸。
+ */
+private class AuroraDrawable(
+    private val base: Int,
+    private val tint: Int,
+) : Drawable() {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var shaders: Array<Shader>? = null
+    private var builtW = -1
+    private var builtH = -1
+
+    override fun draw(canvas: Canvas) {
+        canvas.drawColor(base)
+        val b = bounds
+        if (b.isEmpty || Color.alpha(tint) == 0) return
+        val built = shaders(b.width(), b.height()) ?: return
+        for (shader in built) {
+            paint.shader = shader
+            canvas.drawRect(RectF(b), paint)
+        }
+    }
+
+    /** 光晕的半径跟视口短边挂钩（见 [Ui.AURORA_*]），尺寸不变就复用旧 shader。 */
+    private fun shaders(w: Int, h: Int): Array<Shader>? {
+        if (w <= 0 || h <= 0) return null
+        val cached = shaders
+        if (cached != null && builtW == w && builtH == h) return cached
+        builtW = w
+        builtH = h
+        val longest = maxOf(w, h).toFloat()
+        val built =
+            arrayOf<Shader>(
+                // 主光：左上角，越过屏幕边一点，铺满上半屏。
+                RadialGradient(
+                    w * 0.10f,
+                    -h * 0.10f,
+                    longest * 0.70f,
+                    tint,
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                ),
+                // 回收光：右下角，更小更淡，压住下半屏的单调。
+                RadialGradient(
+                    w * 1.02f,
+                    h * 1.04f,
+                    longest * 0.46f,
+                    scaledAlpha(tint, 0.62f),
+                    Color.TRANSPARENT,
+                    Shader.TileMode.CLAMP,
+                ),
+            )
+        shaders = built
+        return built
+    }
+
+    private fun scaledAlpha(color: Int, factor: Float): Int {
+        val a = (Color.alpha(color) * factor).toInt().coerceIn(0, 255)
+        return (a shl 24) or (color and 0x00FFFFFF)
+    }
+
+    override fun setAlpha(alpha: Int) = Unit
+
+    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.OPAQUE
+}
+
+/**
+ * 圆角卡片材质：**半透明填充 + 顶缘反光 + 1dp 光感描边**。
+ *
+ * 为什么自绘：`GradientDrawable` 一张只能一个填充色，做不出「上半截亮一点」这层反光——
+ * 而那层反光正是「玻璃」和「白纸」的分界。填充本身是半透明的（[Palette.cardFill]），
+ * 底下的 [AuroraDrawable] 光晕才会透出来。
+ */
+private class RoundSurfaceDrawable(
+    private val radius: Float,
+    private val fill: Int,
+    private val gloss: Int,
+    private val edge: Int,
+    private val edgeWidth: Float,
+) : Drawable() {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill }
+    private val edgePaint =
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = edgeWidth
+            color = edge
+        }
+    private val glossPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+    private var glossKey = -1
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        val outer = RectF(b)
+        roundPath(outer, radius)
+        canvas.save()
+        canvas.clipPath(path)
+        canvas.drawPath(path, fillPaint)
+        if (Color.alpha(gloss) > 0) {
+            if (glossKey != b.height()) {
+                glossKey = b.height()
+                glossPaint.shader =
+                    LinearGradient(
+                        0f,
+                        b.top.toFloat(),
+                        0f,
+                        b.top + b.height() * GLOSS_RATIO,
+                        gloss,
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP,
+                    )
+            }
+            canvas.drawRect(outer, glossPaint)
+        }
+        canvas.restore()
+        if (edgeWidth > 0f && Color.alpha(edge) > 0) {
+            // 描边往里收半个线宽：贴边画会被 View 边界裁掉一半，看着只有 0.5dp。
+            val inset = edgeWidth / 2f
+            roundPath(
+                RectF(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset),
+                (radius - inset).coerceAtLeast(0f),
+            )
+            canvas.drawPath(path, edgePaint)
+        }
+    }
+
+    private fun roundPath(rect: RectF, r: Float) {
+        path.reset()
+        path.addRoundRect(rect, r, r, Path.Direction.CW)
+    }
+
+    override fun getOutline(outline: Outline) = outline.setRoundRect(bounds, radius)
+
+    override fun setAlpha(alpha: Int) {
+        fillPaint.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        fillPaint.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    private companion object {
+        /** 反光只铺顶上这一段比例：铺满整张卡就成了整片发白。 */
+        const val GLOSS_RATIO = 0.55f
+    }
+}
+
+/**
+ * 玻璃底子：把内容区**背后那一块**抓下来、糊掉，再叠半透明白与顶缘反光。
+ *
+ * 为什么是 Drawable 而不是子 View：子 View 想要 `MATCH_PARENT` 就会参与父容器的测量，
+ * 在 `WRAP_CONTENT` 的岛里会反过来把岛撑成整屏高（踩过，底栏直接跑到页面顶上）。
+ * Drawable 的尺寸永远等于宿主边界，零测量风险。
+ *
+ * 「模糊」用**降采样放大**：把背后那块按 [GLASS_SCALE] 缩小抓一遍，再用双线性插值放大回来，
+ * 相当于一次很大的 box blur——字全糊成色块，正是玻璃该有的样子，且不需要任何 API/依赖。
+ *
+ * ⚠️ 抓帧是**软件绘制**，很贵：只许在滚动 / 切页 / 布局之后按节流调用（见 [refresh]）。
+ */
+private class GlassDrawable(context: Context) : Drawable() {
+    /** 玻璃要画在哪：拿它的窗口坐标去对齐抓帧的偏移（Drawable 自己没有坐标）。 */
+    var host: View? = null
+
+    private var source: View? = null
+    private var bitmap: Bitmap? = null
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
+    private val fillPaint = Paint().apply { color = Ui.COLOR_GLASS_FILL }
+    private var glossPaint: Paint? = null
+    private var glossHeight = -1
+    private var lastCaptureAt = 0L
+    private val density = context.resources.displayMetrics.density
+
+    /** 上一帧看到的内容滚动量：只在它变化时重抓，静止时每帧只是读一个 int。 */
+    private var lastScrollY = Int.MIN_VALUE
+    private var ticking = false
+
+    /**
+     * 每帧盯一次滚动量。
+     *
+     * ★ 原来靠 `setOnScrollChangeListener` 触发，但那个回调**不保证来**（滚动由父类内部
+     * `scrollTo` 完成、fling 走 `computeScroll` 时尤其不可靠），于是玻璃一直定格在第一次
+     * 抓到的画面上——用户的原话是「文字固定死成第一次见到的」。改成一帧一查 `scrollY`，
+     * 便宜（一次字段读）、可靠（不依赖任何回调）。
+     */
+    private val ticker: Choreographer.FrameCallback =
+        object : Choreographer.FrameCallback {
+            override fun doFrame(frameTimeNanos: Long) {
+                val sv = source
+                if (sv == null) {
+                    ticking = false
+                    return
+                }
+                val y = if (sv is ScrollView) sv.scrollY else 0
+                if (y != lastScrollY) {
+                    lastScrollY = y
+                    refresh()
+                }
+                if (ticking) Choreographer.getInstance().postFrameCallback(this)
+            }
+        }
+
+    /** 跟着宿主 attach / detach 开关：页面不在窗口上时不能无限 postFrameCallback。 */
+    fun start() {
+        if (ticking) return
+        ticking = true
+        lastScrollY = Int.MIN_VALUE
+        Choreographer.getInstance().postFrameCallback(ticker)
+    }
+
+    fun stop() {
+        ticking = false
+        Choreographer.getInstance().removeFrameCallback(ticker)
+    }
+
+    fun bind(view: View?) {
+        source = view
+        refresh(force = true)
+    }
+
+    /** 重抓一次；距上次不足 [GLASS_INTERVAL_MS] 的调用直接丢掉（滚动时每帧都会来）。 */
+    fun refresh(force: Boolean = false) {
+        val sv = source ?: return
+        val anchor = host ?: return
+        // 用宿主的实际尺寸，不用 bounds：bounds 要等 draw 才刷新，onLayout 那拍还是旧值。
+        val aw = anchor.width
+        val ah = anchor.height
+        if (aw <= 0 || ah <= 0 || sv.width == 0) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastCaptureAt < GLASS_INTERVAL_MS) return
+        lastCaptureAt = now
+
+        val w = (aw * GLASS_SCALE).toInt().coerceAtLeast(1)
+        val h = (ah * GLASS_SCALE).toInt().coerceAtLeast(1)
+        var target = bitmap
+        if (target == null || target.width != w || target.height != h) {
+            target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bitmap = target
+        }
+
+        val canvas = Canvas(target)
+        // 先铺不透明的页面底色：留透明的话，放大后边缘会把下面**清晰**的内容漏出来。
+        canvas.drawColor(Ui.COLOR_SURFACE)
+        val me = IntArray(2).also { anchor.getLocationInWindow(it) }
+        val from = IntArray(2).also { sv.getLocationInWindow(it) }
+        canvas.translate((from[0] - me[0]) * GLASS_SCALE, (from[1] - me[1]) * GLASS_SCALE)
+        canvas.scale(GLASS_SCALE, GLASS_SCALE)
+        sv.draw(canvas)
+        invalidateSelf()
+    }
+
+    override fun draw(canvas: Canvas) {
+        val area = bounds
+        val bmp = bitmap
+        if (bmp != null) {
+            canvas.drawBitmap(bmp, null, RectF(area), bitmapPaint)
+        }
+        val rect = RectF(area)
+        canvas.drawRect(rect, fillPaint)
+        val gloss =
+            glossPaint?.takeIf { glossHeight == area.height() } ?: Paint().apply {
+                shader =
+                    LinearGradient(
+                        0f,
+                        area.top.toFloat(),
+                        0f,
+                        area.bottom.toFloat(),
+                        Ui.COLOR_GLASS_HIGHLIGHT,
+                        Color.TRANSPARENT,
+                        Shader.TileMode.CLAMP,
+                    )
+            }.also {
+                glossPaint = it
+                glossHeight = area.height()
+            }
+        canvas.drawRect(rect, gloss)
+    }
+
+    override fun getOutline(outline: Outline) {
+        // 给宿主的 `clipToOutline` 用：圆角裁切全靠它。
+        outline.setRoundRect(bounds, GLASS_RADIUS_DP * density)
+    }
+
+    override fun setAlpha(alpha: Int) = Unit
+
+    override fun setColorFilter(colorFilter: ColorFilter?) = Unit
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
+
+    private companion object {
+        /** 抓帧分辨率系数：约 1/6。够糊，也够便宜。 */
+        const val GLASS_SCALE = 0.18f
+
+        /** 两次抓帧的最小间隔（ms）：约 30fps，滚动时不会因为软件绘制掉帧。 */
+        const val GLASS_INTERVAL_MS = 32L
+
+        /** 圆角，需与 [TabStrip] 的 `ISLAND_RADIUS_DP` 一致。 */
+        const val GLASS_RADIUS_DP = 30f
     }
 }
 
@@ -1642,7 +2211,7 @@ class TabStrip(
  * ## 左右滑动切页
  *
  * 内容区上挂了一个**只认横向**的手势（见 [SwipeAwareScrollView]）：横向位移超过 [Ui.SWIPE_MIN_DP]
- * 且至少是纵向的 1.5 倍才切页，否则一律放给滚动。
+ * 且至少是纵向的 1.5 倍才切页，否则一律放给滚动（但一旦认出是横滑，整笔手势就不再竖滚）。
  *
  * 判定用「拖动位移」而不是 fling 速度——**慢慢拖过去也该切页**，只认「甩」会让人觉得时灵时不灵。
  */
@@ -1668,7 +2237,7 @@ class TabbedPage(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Ui.COLOR_SURFACE)
+        background = Ui.pageBackdrop(context)
 
         val head =
             LinearLayout(context).apply {
@@ -1682,27 +2251,47 @@ class TabbedPage(
         content =
             LinearLayout(context).apply {
                 this.orientation = VERTICAL
-                // 底部比左右多留一点：底栏自己上方已有一条分隔线，内容再贴着它就显得挤。
-                setPadding(Ui.dp(context, 16), 0, Ui.dp(context, 16), Ui.dp(context, 20))
+                // 底部给浮岛让位：底栏现在**盖在内容上**，不留这段的话最后一格卡片永远被压住。
+                setPadding(
+                    Ui.dp(context, 16),
+                    0,
+                    Ui.dp(context, 16),
+                    Ui.dp(context, BOTTOM_CLEARANCE_DP),
+                )
             }
         val scroll =
             SwipeAwareScrollView(
                 context = context,
                 thresholdPx = Ui.dp(context, Ui.SWIPE_MIN_DP),
                 ignoreTouchIn = { swipeIgnore },
+                // 已经在最左 / 最右时不再切页，只让内容跟手走一段再弹回。
+                canSwipe = { direction -> (currentIndex + direction) in 0 until tabCount },
             ) { direction -> request(currentIndex + direction) }
                 .apply {
-                    setBackgroundColor(Ui.COLOR_SURFACE)
+                    // 底色由外层（本页的 Aurora）铺，这里留透明：再刷一层会盖掉光晕。
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     // 内容比屏幕矮时也把根容器拉到整屏高，底色才能铺满（同 [Ui.scrollPage]）。
                     isFillViewport = true
                     // 宽度铺满、不限宽（理由见 [Ui.scrollPage]）。
                     addView(content)
                 }
         this.scroll = scroll
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
 
         tabStrip = TabStrip(context, tabs) { index -> request(index) }
-        addView(tabStrip)
+
+        // 底栏**浮在内容之上**（FrameLayout 叠层）。玻璃的含义就是「下面有东西滚过去」；
+        // 以前它在内容下方另占一行，玻璃后面永远只是同一块页面底色，怎么调都像块白板。
+        val stage = FrameLayout(context)
+        stage.addView(scroll, FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        stage.addView(
+            tabStrip,
+            FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT, Gravity.BOTTOM),
+        )
+        addView(stage, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // 玻璃要抓「内容区」背后那一块，滚动 / 切页后重抓。
+        tabStrip.bindGlassSource(scroll)
+        scroll.setOnScrollChangeListener { _, _, _, _, _ -> tabStrip.refreshGlass() }
     }
 
     /** 改一格底栏的文字（例如带数字的「未添加 93」）。 */
@@ -1724,6 +2313,18 @@ class TabbedPage(
         currentIndex = target
         tabStrip.select(target)
         onSelect(target)
+        // 切页后玻璃下面换了一批内容，等这一帧的可见性改完再抓一次。
+        tabStrip.post { tabStrip.refreshGlass() }
+    }
+
+    private companion object {
+        /**
+         * 内容底部让给浮岛的空白（dp）。
+         *
+         * 岛高约 48 + 上方 10 + 下方 12 ≈ 70dp，多留 26dp 作滚动到底时的收尾呼吸。
+         * 宁多勿少：留少了会出现「最后一行被玻璃压着、怎么也滚不出来」。
+         */
+        const val BOTTOM_CLEARANCE_DP = 96
     }
 }
 
@@ -1746,6 +2347,11 @@ class TabbedPage(
  * 竖直方向的滚动完全不受影响：判定要求横向位移至少是纵向的 [SWIPE_RATIO] 倍，
  * 达不到就原样交给 [ScrollView] 处理。
  *
+ * ★ 横滑意图**一冒头就锁死整笔手势**（`|dx| > touchSlop` 且大于 `|dy|`），并立刻给下层补 CANCEL：
+ * ScrollView 只看 `dy > touchSlop` 就开始拖，而切页要等 dx 走满 [thresholdPx]，中间那段内容
+ * 会被拖着上下走；回弹也会被这一点 dy 误触发，把切页整个吃掉（用户：「左右切换页面时当前页面
+ * 会上下滑」/「经常无法切换」）。
+ *
  * [ignoreTouchIn] 里的手势整条不判（搜索框：横拖是在选字），下手点落在它上面就放行。
  *
  * ## 上下拉到头时的回弹是**自己画的**
@@ -1754,11 +2360,22 @@ class TabbedPage(
  * 而内容不满一屏的页面（首页 / 功能）连「能不能拉」都看不出来——用户的原话是「不像设置那样
  * 可以有上下拉动的动效」。所以这里在拉到头时把内容整体推开一小段（位移按 [RUBBER] 阻尼、
  * 上限 [MAX_PULL_DP]），松手弹回。可滚动区间内完全不碰，滚动仍是系统原生行为。
+ *
+ * ## 横滑也跟着手指走一段（到头就停住）
+ *
+ * 用户 2026-12-12：「最左和最右滑动时能不能也能滑动一点，显得更加灵动」。所以横滑也做同样的
+ * 跟手位移（[EDGE_RUBBER] 阻尼、上限 [MAX_EDGE_DP]）：没到切页阈值就跟着走一点、松手弹回；
+ * 已经在最左 / 最右（[canSwipe] 说切不动）就一直跟到极限停住。切页那一刻把位移归零，
+ * 新页的入场动画从 0 开始，看不出跳。
  */
 private class SwipeAwareScrollView(
     context: Context,
     private val thresholdPx: Int,
     private val ignoreTouchIn: () -> View? = { null },
+    /** 这个页面认不认横滑切页。不认的页面（[Ui.scrollPage]）不许锁手势，竖滚照旧。 */
+    private val swipeable: Boolean = true,
+    /** 这个方向上还有没有下一页。没有时就只做跟手回弹，不切页。 */
+    private val canSwipe: (direction: Int) -> Boolean = { true },
     private val onSwipe: (direction: Int) -> Unit,
 ) : ScrollView(context) {
 
@@ -1767,6 +2384,9 @@ private class SwipeAwareScrollView(
 
     /** 这条手势已经被「抢」过来了：剩下的 MOVE / UP 都由本控件吃掉。 */
     private var hijacked = false
+
+    /** 这一笔手势已认定成横滑：整笔都不再竖滚、不再回弹，直到抬手。 */
+    private var horizontal = false
 
     /** 下手点落在 [ignoreTouchIn] 上：整条手势都不判。 */
     private var ignored = false
@@ -1782,6 +2402,15 @@ private class SwipeAwareScrollView(
 
     /** 拉的方向：`1` 往下、`-1` 往上。整笔手势只认这个方向，掉头只收回、不反向推。 */
     private var pullSign = 1
+
+    /** 上一次 MOVE 的 x：横滑跟手位移同样按「每帧位移」累加，理由同 [lastY]。 */
+    private var lastX = 0f
+
+    /** 当前把内容横向推开了多少 px（正数 = 往右）。 */
+    private var edgeOffset = 0f
+
+    /** 横滑推开的上限（px）。 */
+    private val maxEdgePx = MAX_EDGE_DP * resources.displayMetrics.density
 
     /** 推开的上限（px）。 */
     private val maxPullPx = MAX_PULL_DP * resources.displayMetrics.density
@@ -1812,6 +2441,8 @@ private class SwipeAwareScrollView(
                     // 按单帧判会一直认不出（「有时候识别不出来」就是这么来的）。
                     val total = event.y - downY
                     if (abs(total) <= touchSlop) return false
+                    // 只有竖着拉才回弹：横滑时手指总会带一点上下，这点 dy 会把内容推开再弹回。
+                    if (abs(total) < abs(event.x - downX) * SWIPE_RATIO) return false
                     val atEdge =
                         (total > 0 && !canScrollVertically(-1)) ||
                             (total < 0 && !canScrollVertically(1))
@@ -1819,10 +2450,7 @@ private class SwipeAwareScrollView(
                     pulling = true
                     pullSign = if (total > 0) 1 else -1
                     // 下面的卡片 / ScrollView 都当成「这下手势作废」，否则松手会被当成点了一下。
-                    val cancel = MotionEvent.obtain(event)
-                    cancel.action = MotionEvent.ACTION_CANCEL
-                    super.dispatchTouchEvent(cancel)
-                    cancel.recycle()
+                    cancelBelow(event)
                 }
                 // 掉头只把已经推开的量收回来，不往反方向推（要反拉得重新起手）。
                 val next = pullOffset + dy * rubber()
@@ -1867,38 +2495,96 @@ private class SwipeAwareScrollView(
             ?.start()
     }
 
+    /** 横滑跟手：内容按每帧位移往手指方向推一点，越接近上限越推不动。 */
+    private fun trackEdge(event: MotionEvent) {
+        val step = event.x - lastX
+        lastX = event.x
+        val next = edgeOffset + step * EDGE_RUBBER * (1f - abs(edgeOffset) / maxEdgePx).coerceIn(0f, 1f)
+        setEdge(next.coerceIn(-maxEdgePx, maxEdgePx))
+    }
+
+    private fun setEdge(offset: Float) {
+        edgeOffset = offset
+        getChildAt(0)?.apply {
+            if (offset == 0f) animate().cancel()
+            translationX = offset
+        }
+    }
+
+    private fun releaseEdge() {
+        if (edgeOffset == 0f) return
+        edgeOffset = 0f
+        getChildAt(0)
+            ?.animate()
+            ?.translationX(0f)
+            ?.setDuration(SPRING_MS)
+            ?.setInterpolator(DecelerateInterpolator())
+            ?.start()
+    }
+
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
+                lastX = event.x
+                // 上一笔的回弹可能还在跑：接着当前位移跟手，别一下跳回 0。
+                edgeOffset = getChildAt(0)?.translationX ?: 0f
                 hijacked = false
+                horizontal = false
                 ignored = touchInIgnored(event.rawX, event.rawY)
             }
 
             MotionEvent.ACTION_MOVE -> {
-                // 已经在竖拉了就别再判横滑：拉出内容后手指横向一动，会顺带把页面切走。
-                if (!hijacked && !ignored && !pulling) {
-                    val dx = event.x - downX
-                    val dy = event.y - downY
-                    if (abs(dx) >= thresholdPx && abs(dx) >= abs(dy) * SWIPE_RATIO) {
-                        hijacked = true
-                        // 先让下面那张卡片放弃这次点击，否则滑完会顺手把它点开。
-                        val cancel = MotionEvent.obtain(event)
-                        cancel.action = MotionEvent.ACTION_CANCEL
-                        super.dispatchTouchEvent(cancel)
-                        cancel.recycle()
-                        onSwipe(if (dx < 0) 1 else -1)
-                    }
+                val dx = event.x - downX
+                val dy = event.y - downY
+                // 横向意图一冒头就锁死整笔手势：ScrollView 只看 dy > touchSlop 就开始拖，
+                // 而切页要等 dx 走满 thresholdPx，中间那段内容就被拖着上下走了。
+                // 已经在竖拉的（pulling）不抢：拉出内容后手指横向一动不该顺带切页。
+                if (!hijacked && !ignored && !pulling && !horizontal && swipeable &&
+                    abs(dx) > touchSlop && abs(dx) > abs(dy)
+                ) {
+                    horizontal = true
+                    cancelBelow(event)
                 }
-                if (hijacked) return true
+                if (horizontal) {
+                    if (!hijacked) {
+                        trackEdge(event)
+                        val direction = if (dx < 0) 1 else -1
+                        // 锁住之后只看横向走够没有：走够了才切页，没走够就整笔作废（不再竖滚）。
+                        if (canSwipe(direction) && abs(dx) >= thresholdPx && abs(dx) >= abs(dy) * SWIPE_RATIO) {
+                            hijacked = true
+                            // 切页前归零：新页的入场动画从 0 开始，不然会带着这点偏移一起淡入。
+                            setEdge(0f)
+                            onSwipe(direction)
+                        }
+                    }
+                    return true
+                }
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> hijacked = false
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                // 锁过横向的手势下面早就收到 CANCEL 了，UP 也一并吃掉。
+                if (horizontal) {
+                    horizontal = false
+                    hijacked = false
+                    if (edgeOffset != 0f) releaseEdge()
+                    return true
+                }
+                hijacked = false
+            }
         }
         // 竖拉：拦下来就别再让 ScrollView 跟着滚（到了头本来就滚不动）。
         if (!hijacked && !ignored && handlePull(event)) return true
         return super.dispatchTouchEvent(event)
+    }
+
+    /** 让下面的卡片和 ScrollView 当这一笔手势作废：撤销按下态、停掉已经开始的拖动。 */
+    private fun cancelBelow(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        super.dispatchTouchEvent(cancel)
+        cancel.recycle()
     }
 
     /** 下手点是不是落在 [ignoreTouchIn] 上（用屏幕坐标比，`rawX/rawY` 也是屏幕坐标）。 */
@@ -1922,6 +2608,12 @@ private class SwipeAwareScrollView(
 
         /** 推开量的上限（dp）：再拉多也只是这么一小段，不会把内容拖出屏幕。 */
         const val MAX_PULL_DP = 68f
+
+        /** 横滑跟手的阻尼（比竖拉轻一点：跟着手指走才「灵动」）。 */
+        const val EDGE_RUBBER = 0.5f
+
+        /** 横滑跟手的上限（dp）：和切页阈值同一个量级，到头就停住等切页。 */
+        const val MAX_EDGE_DP = 56f
 
         /** 松手回弹的时长（ms）。 */
         const val SPRING_MS = 240L

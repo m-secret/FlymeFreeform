@@ -366,9 +366,14 @@ class MainActivity : Activity() {
             val slide = if (currentTab < 0) 0f else Ui.dp(this, if (fromRight) SLIDE_DP else -SLIDE_DP).toFloat()
             target.alpha = 0f
             target.translationX = slide
+            // 轻微放大一点点进场（C17 的柔性反馈）：位移为主、缩放只是让它有点「弹」。
+            target.scaleX = SLIDE_FROM_SCALE
+            target.scaleY = SLIDE_FROM_SCALE
             target.animate()
                 .alpha(1f)
                 .translationX(0f)
+                .scaleX(1f)
+                .scaleY(1f)
                 .setDuration(SLIDE_MS)
                 .setInterpolator(DecelerateInterpolator())
                 .start()
@@ -1499,6 +1504,9 @@ class MainActivity : Activity() {
         /** 切页动画：新一格滑进来的位移（dp，经 [Ui.dp] 按短边缩放）与时长（ms）。 */
         const val SLIDE_DP = 28
         const val SLIDE_MS = 200L
+
+        /** 切页入场时的起始缩放：只差一点点，够让翻页「有体积」，别让人看着像在抖。 */
+        const val SLIDE_FROM_SCALE = 0.985f
 
         /**
          * **没有区块标题**的那一格，用这段留白把内容从大标题下拉下来（原来是标题自己占的高度）。
