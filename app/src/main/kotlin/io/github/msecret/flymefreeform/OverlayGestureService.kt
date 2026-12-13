@@ -40,6 +40,18 @@ class OverlayGestureService : Service(), CornerTriggerView.Listener {
 
     private val handler = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "noroot-worker") }
+    // Handler 不唤醒休眠设备，复用现有服务和工作线程。
+    private val overlayNoticeCheck = object : Runnable {
+        override fun run() {
+            if (store.hideOverlayNotification && ShizukuShell.hasPermission) {
+                worker.execute {
+                    runCatching { ShizukuShell.hideOwnOverlayNotification(this@OverlayGestureService) }
+                        .onFailure { DebugLog.warn("OVERLAY_NOTICE_CHECK_FAILED", it.toString()) }
+                }
+            }
+            handler.postDelayed(this, 5 * 60_000L)
+        }
+    }
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
@@ -398,6 +410,7 @@ class OverlayGestureService : Service(), CornerTriggerView.Listener {
         handler.postDelayed(a11yWatchdog, A11Y_WATCHDOG_MS)
         // 服务随开机/更新后重新拉起时会走这里：顺手把 Shizuku 重连监听挂上，授权能自动恢复。
         ShizukuShell.startAutoReconnect()
+        handler.postDelayed(overlayNoticeCheck, 2_000L)
         // 「窗内关闭」的常驻监听挂在**本服务**上（它是本应用唯一的常驻前台服务）。
         // 服务没跑时这个功能不生效，所以这里和 [applySettings] 各同步一次。
         CaptionTapClose.sync(this)

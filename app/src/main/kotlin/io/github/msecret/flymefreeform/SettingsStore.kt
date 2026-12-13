@@ -1307,6 +1307,10 @@ class SettingsStore(context: Context) {
         get() = preferences.getInt(KEY_AUTO_UPDATE_INTERVAL_HOURS, DEFAULT_AUTO_UPDATE_INTERVAL_HOURS)
         set(value) = preferences.edit().putInt(KEY_AUTO_UPDATE_INTERVAL_HOURS, value).apply()
 
+    var hideOverlayNotification: Boolean
+        get() = preferences.getBoolean(KEY_HIDE_OVERLAY_NOTIFICATION, false)
+        set(value) = preferences.edit().putBoolean(KEY_HIDE_OVERLAY_NOTIFICATION, value).apply()
+
     /**
      * 「后台隐藏」：开启后本应用不出现在系统「最近任务」（Recents）里。
      *
@@ -2041,6 +2045,7 @@ class SettingsStore(context: Context) {
         private const val KEY_AUTO_CHECK_UPDATE = "auto_check_update"
         private const val KEY_LAST_UPDATE_CHECK_AT = "last_update_check_at"
         private const val KEY_AUTO_UPDATE_INTERVAL_HOURS = "auto_update_interval_hours"
+        private const val KEY_HIDE_OVERLAY_NOTIFICATION = "hide_overlay_notification"
         private const val KEY_HIDE_FROM_RECENTS = "hide_from_recents"
 
         /** 外观三档，见 [SettingsStore.themeMode]。 */
@@ -2684,7 +2689,7 @@ class SettingsStore(context: Context) {
                 KEY_ICON_PACK, KEY_USE_SYSTEM_ICON_SET, KEY_TOOL_ICON_STYLE, KEY_CLONE_BADGE_STYLE,
                 KEY_TOOL_ICONS,
                 // 其它
-                KEY_HIDE_FROM_RECENTS, KEY_AUTO_CHECK_UPDATE, KEY_LAST_UPDATE_CHECK_AT,
+                KEY_HIDE_OVERLAY_NOTIFICATION, KEY_HIDE_FROM_RECENTS, KEY_AUTO_CHECK_UPDATE, KEY_LAST_UPDATE_CHECK_AT,
                 KEY_AUTO_UPDATE_INTERVAL_HOURS, KEY_THEME_MODE,
                 KEY_LAST_AUTO_A11Y_GRANT, KEY_DEBUG_LOG,
                 // 一次性迁移标记（见上面的说明，必须一起还原）

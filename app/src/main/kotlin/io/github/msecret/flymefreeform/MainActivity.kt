@@ -117,6 +117,17 @@ class MainActivity : Activity() {
      * 因此一点都不会闪，见 [applyThemeMode]。
      */
     private lateinit var appearanceBox: LinearLayout
+    private lateinit var overlayNoticeBox: LinearLayout
+    private var overlayNoticeRowState: Pair<Boolean, Boolean>? = null
+    private val shizukuReceivedListener = rikka.shizuku.Shizuku.OnBinderReceivedListener { refreshOverlayNoticeLater() }
+    private val shizukuDeadListener = rikka.shizuku.Shizuku.OnBinderDeadListener { refreshOverlayNoticeLater() }
+    private val shizukuPermissionListener = rikka.shizuku.Shizuku.OnRequestPermissionResultListener { _, _ ->
+        refreshOverlayNoticeLater()
+    }
+
+    private fun refreshOverlayNoticeLater() {
+        mainHandler.post { if (!isFinishing && !isDestroyed) renderOverlayNoticeRow() }
+    }
 
     /**
      * 上一次**真正画到界面上**的配色是不是深色。
@@ -237,6 +248,9 @@ class MainActivity : Activity() {
         ServiceEvents.addListener(serviceStateListener)
         refreshStatus()
         // Shizuku 服务可用时自动重连/恢复授权，减少系统重启、软件更新后手动再点。
+        rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(shizukuReceivedListener)
+        rikka.shizuku.Shizuku.addBinderDeadListener(shizukuDeadListener)
+        rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         ShizukuShell.startAutoReconnect()
         // 顺手静默查一次更新（开关关着、或距上次不到设定频率就直接返回，见 [UpdateCenter]）。
         // ★ **先挂监听再查**：查到新版本时关于入口那一行要立刻亮起来。
@@ -289,6 +303,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        rikka.shizuku.Shizuku.removeBinderReceivedListener(shizukuReceivedListener)
+        rikka.shizuku.Shizuku.removeBinderDeadListener(shizukuDeadListener)
+        rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
         FreeformAccessibilityService.removeConnectionListener(a11yConnectionListener)
         ServiceEvents.removeListener(serviceStateListener)
         UpdateCenter.removeListener(updateBadgeListener)
@@ -687,20 +704,10 @@ class MainActivity : Activity() {
         // 这一节叫「常规」而不是「设置」：底栏那一格已经叫「设置」了，再套一层同名会把
         // 「这里是什么」和「我在哪一格」搅在一起。
         settingsTab.addView(Ui.sectionTitle(this, "常规"))
-        settingsTab.addView(
-            CardGroup(this).row(
-                Ui.switchRow(
-                    this,
-                    "后台隐藏",
-                    store.hideFromRecents,
-                ) { checked ->
-                    store.hideFromRecents = checked
-                    // 点了就要立刻生效：这一刻**不会**再走 onResume（开关就在当前页上），
-                    // 而用户完全可能马上上滑去看卡片在不在（见 [AppContext.applyRecentsExclusion]）。
-                    AppContext.applyRecentsExclusion(this)
-                },
-            ),
-        )
+        overlayNoticeBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        overlayNoticeRowState = null
+        settingsTab.addView(overlayNoticeBox)
+        renderOverlayNoticeRow()
 
         // 「备份与恢复」自成一节：它管的是**数据搬运**（把整份设置搬走 / 搬回来），
         // 和上面那个「后台隐藏」不是一个层面的东西，混进同一张卡会让人以为它也是普通开关。
@@ -748,6 +755,35 @@ class MainActivity : Activity() {
                 openPage(AboutActivity.intent(this, AboutActivity.SECTION_UPDATE))
             }
         settingsTab.addView(CardGroup(this).row(aboutAppRow).row(aboutUpdateRow))
+    }
+
+    private fun renderOverlayNoticeRow() {
+        if (!::overlayNoticeBox.isInitialized) return
+        val available = ShizukuShell.hasPermission
+        val checked = store.hideOverlayNotification
+        if (overlayNoticeRowState == (available to checked)) return
+        overlayNoticeRowState = available to checked
+        overlayNoticeBox.removeAllViews()
+        val row = Ui.switchRow(
+            this, "隐藏悬浮窗提醒", checked,
+            detail = (if (available) "自动隐藏系统的悬浮窗提醒，不影响悬浮窗功能。" else "需启动 Shizuku 并授予权限。") +
+                "\n需保持 Shizuku 与主动呼出服务运行；关闭后停止自动隐藏，已隐藏的提醒不会立即恢复。",
+            enabled = available,
+        ) { enabled ->
+            if (!ShizukuShell.hasPermission) {
+                overlayNoticeRowState = null
+                renderOverlayNoticeRow()
+                return@switchRow
+            }
+            store.hideOverlayNotification = enabled
+            overlayNoticeRowState = available to enabled
+            if (enabled) worker.execute { ShizukuShell.hideOwnOverlayNotification(applicationContext) }
+        }
+        val recentsRow = Ui.switchRow(this, "后台隐藏", store.hideFromRecents) { checked ->
+            store.hideFromRecents = checked
+            AppContext.applyRecentsExclusion(this)
+        }
+        overlayNoticeBox.addView(CardGroup(this).row(recentsRow).row(row))
     }
 
     /** `1.1.0（110）`。 */
@@ -1295,6 +1331,7 @@ class MainActivity : Activity() {
     // ---- 状态刷新 ----
 
     private fun refreshStatus() {
+        renderOverlayNoticeRow()
         val overlayGranted = Settings.canDrawOverlays(this)
         val shizukuGranted = ShizukuShell.hasPermission
         val a11yEnabled = FreeformAccessibilityService.isEnabledInSettings(this@MainActivity)

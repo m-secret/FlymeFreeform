@@ -78,6 +78,31 @@ object ShizukuShell {
         }.onFailure { DebugLog.warn("SHIZUKU_LISTENER_FIXED_FAILED", null, it) }
     }
 
+    // 系统提醒属于 android 包，只按本用户、本应用的完整标签匹配，不能按显示文案删通知。
+    fun hideOwnOverlayNotification(context: android.content.Context) {
+        if (!hasPermission || !SettingsStore(context).hideOverlayNotification) return
+        val userId = android.os.Process.myUid() / 100_000
+        val tag = "com.android.server.wm.AlertWindowNotification - ${context.packageName}"
+        val listed = run("cmd notification list")
+        if (!listed.isSuccess || listed.stderr.isNotBlank()) {
+            DebugLog.warn("OVERLAY_NOTICE_LIST_FAILED", "exit=${listed.exitCode} ${listed.stderr.trim()}")
+            return
+        }
+        listed.stdout.lineSequence().map(String::trim).filter { key ->
+            val parts = key.split('|')
+            parts.size == 5 && parts[0] == userId.toString() && parts[1] == "android" &&
+                parts[2] == "0" && parts[3] == tag && parts[4].toIntOrNull() != null
+        }.forEach { key ->
+            val quotedKey = "'" + key.replace("'", "'\\''") + "'"
+            val result = run("cmd notification snooze --for 86400000 $quotedKey")
+            if (result.isSuccess && result.stderr.isBlank() && result.stdout.contains("snoozing <$key>")) {
+                DebugLog.info("OVERLAY_NOTICE_HIDDEN", key)
+            } else {
+                DebugLog.warn("OVERLAY_NOTICE_HIDE_FAILED", "exit=${result.exitCode} ${result.stdout.trim()} ${result.stderr.trim()}")
+            }
+        }
+    }
+
     fun describe(): String =
         when {
             !isInstalled -> "Shizuku 未运行"
